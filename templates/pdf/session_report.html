@@ -153,6 +153,21 @@
             white-space: pre-wrap;
         }
 
+        .correct-answer {
+            font-size: 10px;
+            color: #14532d;
+            background: #f0fdf4;
+            border-left: 3px solid #16a34a;
+            padding: 4px 6px;
+            margin-top: 4px;
+        }
+
+        .correct-answer ul {
+            margin: 2px 0 0 0;
+            padding-left: 8px;
+            list-style: none;
+        }
+
         .language-error-legend {
             color: #555;
             font-size: 9px;
@@ -357,6 +372,16 @@
                 <div class="answer" style="font-size:10px; color:#555; margin-top:4px;">
                     <strong>Answer:</strong>
                     {% for segment in r.answer_segments %}{% if segment.type %}<span class="language-error-{{ segment.type }}">{{ segment.text }}</span>{% else %}{{ segment.text }}{% endif %}{% endfor %}
+                </div>
+                {% endif %}
+
+                <!-- CORRECT ANSWER (answer key, for trainers) -->
+                {% if r.correct_answer.lines %}
+                <div class="correct-answer">
+                    <strong>{{ r.correct_answer.label }}:</strong>
+                    {% if r.correct_answer.lines|length == 1 %}{{ r.correct_answer.lines.0|linebreaksbr }}{% else %}
+                    <ul>{% for line in r.correct_answer.lines %}<li>{{ line|linebreaksbr }}</li>{% endfor %}</ul>
+                    {% endif %}
                 </div>
                 {% endif %}
 

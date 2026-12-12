@@ -1,5 +1,7 @@
+import os
 import uuid
 from django.db import models
+from django.utils.text import slugify
 from django.db.models.signals import pre_delete
 from django.dispatch import receiver
 from django.utils import timezone
@@ -514,6 +516,37 @@ def _protect_question_paper_edit(mock_test_ids, label):
 from django.db.models import Sum
 
 
+# Recording file names carry the test taker's name so a file can be matched to the
+# candidate on sight. FileField paths are limited to 100 characters, so each part is capped.
+RECORDING_DIR = "response/audio"
+
+
+def _file_name_part(value, fallback, limit):
+    part = slugify(str(value or ""))[:limit].strip("-")
+    return part or fallback
+
+
+def _recording_extension(filename):
+    extension = os.path.splitext(str(filename or ""))[1].lower()
+    return extension[:10] if extension else ".webm"
+
+
+def user_response_audio_path(instance, filename):
+    """response/audio/<candidate-name>_<session-id-start>_<question-name>.<ext>"""
+    session = getattr(instance, "user_session", None)
+    candidate = _file_name_part(getattr(session, "name", ""), "candidate", 30)
+    session_key = str(getattr(session, "session_id", "") or "").replace("-", "")[:8] or "session"
+    question = _file_name_part(getattr(instance.question, "name", ""), "question", 25)
+    return f"{RECORDING_DIR}/{candidate}_{session_key}_{question}{_recording_extension(filename)}"
+
+
+def single_response_audio_path(instance, filename):
+    """response/audio/practice_<candidate-name>_<question-name>.<ext>"""
+    candidate = _file_name_part(getattr(instance, "name", ""), "candidate", 30)
+    question = _file_name_part(getattr(instance.question, "name", ""), "question", 25)
+    return f"{RECORDING_DIR}/practice_{candidate}_{question}{_recording_extension(filename)}"
+
+
 class UserMockTestSession(models.Model):
     name = models.CharField(max_length=255)
     session_id = models.CharField(max_length=255)
@@ -732,7 +765,7 @@ class UserResponse(models.Model):
     answer_data = models.JSONField(
         default=dict, null=True, blank=True
     )  # Store any type of answer here
-    answer_audio = models.FileField(upload_to="response/audio/", blank=True, null=True)
+    answer_audio = models.FileField(upload_to=user_response_audio_path, blank=True, null=True)
     transcribed_audio_data = models.JSONField(blank=True, null=True)
     speaking_score_awarded = models.FloatField(default=0)
     writing_score_awarded = models.FloatField(default=0)
@@ -906,7 +939,7 @@ class SingleResponse(models.Model):
     answer_data = models.JSONField(
         default=dict, null=True, blank=True
     )  # Store any type of answer here
-    answer_audio = models.FileField(upload_to="response/audio/", blank=True, null=True)
+    answer_audio = models.FileField(upload_to=single_response_audio_path, blank=True, null=True)
     transcribed_audio_data = models.JSONField(blank=True, null=True)
     speaking_score_awarded = models.FloatField(default=0)
     writing_score_awarded = models.FloatField(default=0)

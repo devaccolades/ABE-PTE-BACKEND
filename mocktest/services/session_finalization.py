@@ -182,6 +182,68 @@ def mark_section_timed_out(session_id, mock_test_section_id):
         return updated
 
 
+# Writing tasks run on their own per-question timers in the exam UI, so a timer
+# expiry on one of them ends that task only, never the rest of the Writing section.
+PER_QUESTION_TIMER_SUBSECTIONS = frozenset({"write_essay", "summarize_written_text"})
+
+
+def _current_manifest_position(session):
+    """Return the manifest row the candidate is on, worked out from the manifest itself.
+
+    The exam UI saves the current answer before it reports a timer expiry, so when the
+    last resolved row was answered or skipped by the candidate, that row is where the
+    timer ran out. When it was closed by an earlier timer expiry (timed_out) or nothing
+    is resolved yet, the candidate is on the first pending row after it.
+    """
+    rows = session.question_manifest.order_by("order")
+    last_resolved = rows.exclude(status="pending").order_by("-order").first()
+    if last_resolved is not None and last_resolved.status in {"answered", "skipped"}:
+        return last_resolved
+    after = last_resolved.order if last_resolved is not None else -1
+    return rows.filter(status="pending", order__gt=after).first()
+
+
+def next_pending_session_question(session):
+    """First unanswered manifest row after everything the candidate has already resolved.
+
+    Navigation only moves forward: rows before the furthest resolved row are never served
+    again, so an answered question cannot be shown a second time.
+    """
+    rows = session.question_manifest.order_by("order")
+    last_resolved = rows.exclude(status="pending").order_by("-order").first()
+    after = last_resolved.order if last_resolved is not None else -1
+    return rows.filter(status="pending", order__gt=after).first()
+
+
+def resolve_section_timer_expiry(session_id):
+    """Apply a section-timer expiry and return the manifest row to show next.
+
+    The section is taken from the manifest, not from current_mocktest_section, which
+    normal navigation does not keep up to date. Returns None when nothing is left to show.
+    Runs under a row lock so two expiry requests cannot both close questions.
+    """
+    with transaction.atomic():
+        session = UserMockTestSession.objects.select_for_update().get(pk=session_id)
+        if not session.manifest_version:
+            raise ValueError("Timer expiry from the manifest needs a manifest session.")
+        position = _current_manifest_position(session)
+        if position is None:
+            pass
+        elif position.subsection_name in PER_QUESTION_TIMER_SUBSECTIONS:
+            # Only this task's own timer ran out; the next task keeps its full time.
+            session.question_manifest.filter(pk=position.pk, status="pending").update(
+                status="timed_out", resolved_at=timezone.now(),
+            )
+        else:
+            session.question_manifest.filter(
+                mock_test_section_id_snapshot=position.mock_test_section_id_snapshot,
+                status="pending",
+            ).update(status="timed_out", resolved_at=timezone.now())
+        _finish_submission_if_resolved(session)
+        _recalculate_locked(session)
+        return next_pending_session_question(session)
+
+
 def mark_session_question_skipped(session_id, question_id):
     with transaction.atomic():
         session = UserMockTestSession.objects.select_for_update().get(pk=session_id)

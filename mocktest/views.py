@@ -47,6 +47,8 @@ from .services.session_finalization import (
     mark_section_timed_out,
     mark_session_question_answered,
     mark_session_question_skipped,
+    next_pending_session_question,
+    resolve_section_timer_expiry,
     session_question_ids,
 )
 from .services.single_practice import build_single_practice_status
@@ -916,7 +918,12 @@ class APIListingQuestions(APIView):
             session.current_mocktest_section = current_section
             session.save(update_fields=['current_mocktest_section'])
 
-        # ✅ TIMER SKIP (STRICT — overrides page)
+        # Manifest sessions: position comes from the manifest, so a timer expiry always
+        # moves forward and never serves an answered question again.
+        if session.manifest_version and (skip_section or 'page' not in request.GET):
+            return self._manifest_start_position(request, session, skip_section)
+
+        # ✅ TIMER SKIP (STRICT — overrides page) — legacy sessions without a manifest
         if skip_section:
             request._request.GET = request.GET.copy()
             request._request.GET.pop('page', None)
@@ -1067,4 +1074,49 @@ class APIListingQuestions(APIView):
                 session.current_mocktest_section = question_section
                 session.save(update_fields=['current_mocktest_section'])
 
+        return response
+
+    @staticmethod
+    def _submission_completed_response(session):
+        complete_session_submission(session.pk)
+        session.refresh_from_db()
+        return Response(
+            {
+                "message": "All sections submitted; evaluation is in progress",
+                "is_completed": session.is_completed,
+                "completed_at": session.completed_at,
+            },
+            status=200,
+        )
+
+    def _manifest_start_position(self, request, session, skip_section):
+        if skip_section:
+            target = resolve_section_timer_expiry(session.pk)
+            session.refresh_from_db()
+        else:
+            target = next_pending_session_question(session)
+
+        if target is None:
+            return self._submission_completed_response(session)
+
+        questions = session.question_manifest.order_by("order")
+        page_number = questions.filter(order__lt=target.order).count() + 1
+        request._request.GET = request.GET.copy()
+        request._request.GET['page'] = str(page_number)
+
+        paginator = SingleQuestionPagination()
+        paginated_qs = paginator.paginate_queryset(questions, request)
+        serializer = SessionQuestionSerializer(
+            paginated_qs,
+            many=True,
+            context={'request': request, 'session': session},
+        )
+        response = paginator.get_paginated_response(serializer.data)
+
+        target_section = MockTestSection.objects.filter(
+            pk=target.mock_test_section_id_snapshot,
+        ).first()
+        if target_section and session.current_mocktest_section_id != target_section.id:
+            session.current_mocktest_section = target_section
+            session.save(update_fields=['current_mocktest_section'])
         return response

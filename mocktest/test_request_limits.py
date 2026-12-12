@@ -1,5 +1,6 @@
 from unittest.mock import patch
 
+from django.contrib.auth import get_user_model
 from django.core.cache import cache
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase, override_settings
@@ -147,6 +148,9 @@ class EndpointThrottleTests(RequestLimitTestCase):
             answer = self.client.post(
                 "/mocktest/user-response/",
                 {"session_id": session.session_id, "question_id": self.text_question.id},
+            )
+            self.client.force_login(
+                get_user_model().objects.create_user(username="trainer", is_staff=True)
             )
             pdf = self.client.get(f"/mocktest/sessions/{session.session_id}/pdf/")
 

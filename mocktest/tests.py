@@ -4,6 +4,7 @@ import tempfile
 from contextlib import contextmanager
 from functools import wraps
 
+from django.contrib.auth import get_user_model
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.core.exceptions import ValidationError
@@ -2164,6 +2165,9 @@ class UserResponseSubmissionTests(TestCase):
             evaluation_status="evaluating",
         )
         session.mark_submission_completed()
+        self.client.force_login(
+            get_user_model().objects.create_user(username="trainer", is_staff=True)
+        )
 
         response = self.client.get(f"/mocktest/sessions/{session.session_id}/pdf/")
 

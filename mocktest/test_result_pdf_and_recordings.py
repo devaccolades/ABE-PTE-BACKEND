@@ -1,0 +1,247 @@
+import shutil
+import tempfile
+from unittest.mock import patch
+
+from django.core.files.base import ContentFile
+from django.template.loader import render_to_string
+from django.test import SimpleTestCase, TestCase, override_settings
+
+from mocktest.models import (
+    MockTest,
+    MockTestSection,
+    Question,
+    QuestionOption,
+    Section,
+    SingleResponse,
+    SubSection,
+    UserMockTestSession,
+    UserResponse,
+)
+from mocktest.services.correct_answers import correct_answer_for
+from mocktest.services.pdf_service import build_session_pdf_context
+
+
+def option(option_id, text, *, correct=False, position=None, sub_question_id=None):
+    return {
+        "id": option_id,
+        "text": text,
+        "is_correct": correct,
+        "order_position": position,
+        "sub_question_id": sub_question_id,
+    }
+
+
+class CorrectAnswerFormattingTests(SimpleTestCase):
+    def test_single_and_multiple_choice_list_the_correct_options(self):
+        question = {"options": [option(1, "Paris", correct=True), option(2, "Rome")]}
+        self.assertEqual(correct_answer_for("mc_single", question)["lines"], ["Paris"])
+
+        question = {"options": [
+            option(1, "Red", correct=True), option(2, "Blue"), option(3, "Green", correct=True),
+        ]}
+        self.assertEqual(correct_answer_for("l_mc_multiple", question)["lines"], ["Red", "Green"])
+
+    def test_reorder_paragraphs_lists_the_correct_order(self):
+        question = {"options": [
+            option(7, "Third", position=3), option(8, "First", position=1), option(9, "Second", position=2),
+        ]}
+        self.assertEqual(
+            correct_answer_for("reorder_paragraphs", question)["lines"],
+            ["1. First", "2. Second", "3. Third"],
+        )
+
+    def test_drag_and_drop_lists_the_word_for_each_blank(self):
+        question = {"options": [
+            option(1, "river", correct=True, position=2),
+            option(2, "decoy"),
+            option(3, "bank", correct=True, position=1),
+        ]}
+        self.assertEqual(
+            correct_answer_for("fib_drag_drop", question)["lines"],
+            ["Blank 1: bank", "Blank 2: river"],
+        )
+
+    def test_dropdown_lists_the_correct_choice_for_each_blank(self):
+        question = {
+            "options": [option(5, "ran", correct=True, sub_question_id=11)],
+            "sub_questions": [
+                {"id": 12, "blank_number": 2, "options": [option(6, "quickly", correct=True), option(7, "quick")]},
+                {"id": 11, "blank_number": 1, "options": [option(5, "ran", correct=True), option(8, "run")]},
+            ],
+        }
+        self.assertEqual(
+            correct_answer_for("fib_dropdown", question)["lines"],
+            ["Blank 1: ran", "Blank 2: quickly"],
+        )
+
+    def test_listening_blanks_use_blank_answers_or_the_delimited_key(self):
+        question = {"sub_questions": [
+            {"id": 2, "blank_number": 2, "correct_answer": "climate"},
+            {"id": 1, "blank_number": 1, "correct_answer": "Global"},
+        ]}
+        self.assertEqual(
+            correct_answer_for("l_fill_in_blanks", question)["lines"],
+            ["Blank 1: Global", "Blank 2: climate"],
+        )
+        self.assertEqual(
+            correct_answer_for("l_fill_in_blanks", {"correct_answer": "Global, climate"})["lines"],
+            ["Blank 1: Global", "Blank 2: climate"],
+        )
+
+    def test_highlight_incorrect_words_names_each_wrong_word(self):
+        question = {
+            "text": "The students studied in the library every evening.",
+            "correct_answer": "The students worked in the library every morning.",
+        }
+        self.assertEqual(
+            correct_answer_for("highlight_incorrect_words", question)["lines"],
+            ['studied (recording says "worked")', 'evening (recording says "morning")'],
+        )
+
+    def test_text_keys_and_model_answers(self):
+        dictation = correct_answer_for("write_from_dictation", {"correct_answer": "Lectures start at nine."})
+        self.assertEqual(dictation, {"label": "Correct answer", "lines": ["Lectures start at nine."]})
+
+        essay = correct_answer_for("write_essay", {"correct_answer": "A model essay."})
+        self.assertEqual(essay, {"label": "Model answer", "lines": ["A model essay."]})
+
+    def test_nothing_is_shown_when_no_key_is_configured(self):
+        self.assertEqual(correct_answer_for("write_essay", {"correct_answer": None})["lines"], [])
+        self.assertEqual(correct_answer_for("mc_single", {"options": [option(1, "A")]})["lines"], [])
+        self.assertEqual(correct_answer_for("highlight_incorrect_words", {"text": "Words"})["lines"], [])
+
+
+class ResultPdfCorrectAnswerTests(TestCase):
+    def setUp(self):
+        self.mock_test = MockTest.objects.create(title="PDF answer key exam")
+        section = Section.objects.create(name="Reading")
+        self.mts = MockTestSection.objects.create(mock_test=self.mock_test, section=section, order=1)
+        subsection = SubSection.objects.create(
+            section=section, name="mc_single", order=1, evaluation_type="rule",
+        )
+        self.question = Question.objects.create(
+            mock_test_section=self.mts, subsection=subsection, name="R-1",
+            text="Pick the capital of France.", reading_score_max=1,
+        )
+        self.right = QuestionOption.objects.create(question=self.question, option_text="Paris", is_correct=True)
+        self.wrong = QuestionOption.objects.create(question=self.question, option_text="Rome")
+        MockTest.objects.filter(pk=self.mock_test.pk).update(is_active=True)
+
+    def _response_entry(self, context):
+        return context["sections"][0]["subsections"][0]["responses"][0]
+
+    @patch("mocktest.tasks.evaluate_user_response.delay")
+    def test_finalized_pdf_shows_the_correct_answer(self, _):
+        started = self.client.post(
+            "/mocktest/start-test/",
+            {"name": "Candidate", "mocktest_id": str(self.mock_test.pk)},
+            content_type="application/json",
+        )
+        session = UserMockTestSession.objects.get(session_id=started.json()["session_id"])
+        self.client.post(
+            "/mocktest/user-response/",
+            {"session_id": session.session_id, "question_name": "R-1", "answer": self.wrong.pk},
+        )
+        saved = UserResponse.objects.get(user_session=session)
+        saved.evaluated = True
+        saved.evaluation_status = "completed"
+        saved.evaluation_result = {"ok": True, "evaluation": {"scores": {}, "feedback": {}}}
+        saved.save(update_fields=["evaluated", "evaluation_status", "evaluation_result"])
+        session.aggregate_scores()
+        session.refresh_from_db()
+
+        context = build_session_pdf_context(session)
+        entry = self._response_entry(context)
+
+        self.assertEqual(context["meta"]["result_version"], 1)
+        self.assertEqual(entry["answer"], "Rome")
+        self.assertEqual(entry["correct_answer"], {"label": "Correct answer", "lines": ["Paris"]})
+        html = render_to_string("pdf/session_report.html", context)
+        self.assertIn("<strong>Correct answer:</strong>", html)
+        self.assertIn("Paris", html)
+
+    def test_pdf_for_a_session_without_a_manifest_shows_the_correct_answer(self):
+        session = UserMockTestSession.objects.create(
+            name="Older candidate", session_id="legacy-pdf-session", mock_test=self.mock_test,
+        )
+        UserResponse.objects.create(
+            user_session=session, question=self.question, mock_test=self.mock_test,
+            answer_data=self.wrong.pk, evaluated=True, evaluation_status="completed",
+        )
+
+        entry = self._response_entry(build_session_pdf_context(session))
+
+        self.assertEqual(entry["correct_answer"]["lines"], ["Paris"])
+
+
+class RecordingFileNameTests(TestCase):
+    def setUp(self):
+        self.media = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.media, ignore_errors=True)
+        override = override_settings(MEDIA_ROOT=self.media)
+        override.enable()
+        self.addCleanup(override.disable)
+
+        self.mock_test = MockTest.objects.create(title="Recording names exam")
+        section = Section.objects.create(name="Speaking")
+        mts = MockTestSection.objects.create(mock_test=self.mock_test, section=section, order=1)
+        subsection = SubSection.objects.create(section=section, name="read_aloud", order=1)
+        self.question = Question.objects.create(
+            mock_test_section=mts, subsection=subsection, name="RA 12 - Climate", text="Read this.",
+        )
+
+    def test_exam_recording_is_named_after_the_candidate(self):
+        session = UserMockTestSession.objects.create(
+            name="Anjali Menon", session_id="3f2a9c1b-7d4e-4c1a-9b2f-1234567890ab", mock_test=self.mock_test,
+        )
+        response = UserResponse.objects.create(
+            user_session=session, question=self.question, mock_test=self.mock_test,
+            answer_audio=ContentFile(b"audio", name="answer.webm"),
+        )
+
+        self.assertEqual(
+            response.answer_audio.name,
+            "response/audio/anjali-menon_3f2a9c1b_ra-12-climate.webm",
+        )
+
+    def test_names_without_usable_letters_and_long_names_stay_valid(self):
+        session = UserMockTestSession.objects.create(
+            name="***", session_id="abc", mock_test=self.mock_test,
+        )
+        response = UserResponse.objects.create(
+            user_session=session, question=self.question, mock_test=self.mock_test,
+            answer_audio=ContentFile(b"audio", name="answer.webm"),
+        )
+        self.assertEqual(response.answer_audio.name, "response/audio/candidate_abc_ra-12-climate.webm")
+
+        long_session = UserMockTestSession.objects.create(
+            name="A" * 200, session_id="f" * 36, mock_test=self.mock_test,
+        )
+        long_response = UserResponse.objects.create(
+            user_session=long_session, question=self.question, mock_test=self.mock_test,
+            answer_audio=ContentFile(b"audio", name="answer.webm"),
+        )
+        self.assertLessEqual(len(long_response.answer_audio.name), 100)
+        self.assertTrue(long_response.answer_audio.name.startswith("response/audio/" + "a" * 30 + "_"))
+
+    def test_second_recording_for_the_same_name_does_not_overwrite_the_first(self):
+        session = UserMockTestSession.objects.create(
+            name="Anjali Menon", session_id="3f2a9c1b", mock_test=self.mock_test,
+        )
+        first = UserResponse.objects.create(
+            user_session=session, question=self.question, mock_test=self.mock_test,
+            answer_audio=ContentFile(b"first", name="answer.webm"),
+        )
+        UserResponse.objects.filter(pk=first.pk).delete()
+        second = UserResponse.objects.create(
+            user_session=session, question=self.question, mock_test=self.mock_test,
+            answer_audio=ContentFile(b"second", name="answer.webm"),
+        )
+        self.assertNotEqual(first.answer_audio.name, second.answer_audio.name)
+
+    def test_practice_recording_is_named_after_the_candidate(self):
+        response = SingleResponse.objects.create(
+            name="Rahul K", question=self.question,
+            answer_audio=ContentFile(b"audio", name="answer.webm"),
+        )
+        self.assertEqual(response.answer_audio.name, "response/audio/practice_rahul-k_ra-12-climate.webm")

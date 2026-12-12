@@ -8,8 +8,12 @@ from reportlab.platypus import (
 from reportlab.lib import colors
 from reportlab.lib.styles import getSampleStyleSheet
 
+from mocktest.services.correct_answers import correct_answer_for
 from mocktest.services.evaluation_input import question_requires_audio
-from mocktest.services.session_finalization import current_session_result
+from mocktest.services.session_finalization import (
+    _question_snapshot,
+    current_session_result,
+)
 
 # ======================
 # LAYOUT CONSTANTS
@@ -518,6 +522,7 @@ def _build_finalized_session_pdf_context(session, result):
             ),
             "answer": answer,
             "answer_segments": _answer_segments(answer, language_errors),
+            "correct_answer": correct_answer_for(subsection_name, question),
             "language_errors": language_errors,
             "response_id": response.get("id"),
             "is_duplicate": False,
@@ -721,6 +726,10 @@ def build_session_pdf_context(session):
             "question": question.text or question.name or f"Question {question.pk}",
             "answer": answer,
             "answer_segments": _answer_segments(answer, language_errors),
+            "correct_answer": correct_answer_for(
+                subsection_obj.name if subsection_obj else "",
+                _question_snapshot(question),
+            ),
             "language_errors": language_errors,
             "response_id": r.id,
             "is_duplicate": r.id in duplicate_ids,

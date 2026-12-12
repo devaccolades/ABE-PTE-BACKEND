@@ -240,6 +240,9 @@ def is_final_mock_test_question(question, mock_test):
 
 
 class SessionPDFView(APIView):
+    # The report includes the answer key, so only staff (logged in through
+    # Django admin) may download it; students only ever hold the session id.
+    permission_classes = [IsAdminUser]
     throttle_classes = [ScopedRateThrottle]
     throttle_scope = "session_pdf"
 

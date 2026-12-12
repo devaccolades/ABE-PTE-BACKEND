@@ -2,6 +2,7 @@ import shutil
 import tempfile
 from unittest.mock import patch
 
+from django.contrib.auth import get_user_model
 from django.core.files.base import ContentFile
 from django.template.loader import render_to_string
 from django.test import SimpleTestCase, TestCase, override_settings
@@ -245,3 +246,45 @@ class RecordingFileNameTests(TestCase):
             answer_audio=ContentFile(b"audio", name="answer.webm"),
         )
         self.assertEqual(response.answer_audio.name, "response/audio/practice_rahul-k_ra-12-climate.webm")
+
+
+@patch("mocktest.views.can_download_session_pdf", return_value=True)
+@patch("mocktest.views.generate_session_pdf", return_value=b"%PDF-1.7 answer key")
+class SessionPdfAccessTests(TestCase):
+    def setUp(self):
+        self.mock_test = MockTest.objects.create(title="PDF access exam")
+        self.session = UserMockTestSession.objects.create(
+            name="Candidate", session_id="pdf-access-session", mock_test=self.mock_test,
+        )
+        self.url = f"/mocktest/sessions/{self.session.session_id}/pdf/"
+        users = get_user_model().objects
+        self.staff = users.create_user(username="trainer", password="pw-unused", is_staff=True)
+        self.student = users.create_user(username="student", password="pw-unused")
+
+    def test_anyone_without_a_login_is_refused(self, generate_pdf, _):
+        response = self.client.get(self.url)
+
+        self.assertEqual(response.status_code, 403)
+        generate_pdf.assert_not_called()
+
+    def test_a_logged_in_user_who_is_not_staff_is_refused(self, generate_pdf, _):
+        self.client.force_login(self.student)
+
+        response = self.client.get(self.url)
+
+        self.assertEqual(response.status_code, 403)
+        generate_pdf.assert_not_called()
+
+    def test_refused_requests_do_not_reveal_whether_a_session_exists(self, generate_pdf, _):
+        response = self.client.get("/mocktest/sessions/no-such-session/pdf/")
+
+        self.assertEqual(response.status_code, 403)
+
+    def test_staff_can_download_the_pdf(self, generate_pdf, _):
+        self.client.force_login(self.staff)
+
+        response = self.client.get(self.url)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(b"".join(response.streaming_content), b"%PDF-1.7 answer key")
+        generate_pdf.assert_called_once_with(self.session)

@@ -2,12 +2,14 @@ import threading
 from unittest import skipUnless
 from unittest.mock import patch
 
+from django.contrib.auth import get_user_model
 from django.db.models.deletion import ProtectedError
 from django.core.exceptions import ValidationError
 from django.db import close_old_connections, connection
-from django.test import TestCase, TransactionTestCase
+from django.test import TestCase, TransactionTestCase, override_settings
 
 from mocktest.models import (
+    EvaluationJob,
     MockTest,
     MockTestSection,
     Question,
@@ -331,6 +333,99 @@ class SessionFinalizationTests(TestCase):
         self.assertFalse(session.is_completed)
         self.assertFalse(can_download_session_pdf(session))
         self.assertEqual(session.finalized_result_version, 1)
+
+    def _finalize_single_answer(self):
+        """One-question session whose answer the worker has fully marked."""
+        self._remove_second_question_before_start()
+        session = self._start()
+        self._submit(session, self.first_question)
+        saved = UserResponse.objects.get(user_session=session)
+        saved.evaluated = True
+        saved.evaluation_status = "completed"
+        saved.reading_score_awarded = 1
+        saved.save(
+            update_fields=["evaluated", "evaluation_status", "reading_score_awarded"]
+        )
+        EvaluationJob.objects.filter(response_id=saved.pk).update(status="completed")
+        session.aggregate_scores()
+        session.refresh_from_db()
+        self.assertTrue(session.is_completed)
+        return session, saved
+
+    @patch("mocktest.tasks.evaluate_user_response.delay")
+    def test_requeueing_an_already_marked_answer_keeps_the_session_final(
+        self,
+        mock_delay,
+    ):
+        session, saved = self._finalize_single_answer()
+        sent_before = mock_delay.call_count
+
+        outcome = queue_response_evaluation(saved)
+
+        saved.refresh_from_db()
+        session.refresh_from_db()
+        self.assertEqual(outcome, "already_completed")
+        self.assertEqual(mock_delay.call_count, sent_before)
+        self.assertTrue(saved.evaluated)
+        self.assertEqual(saved.evaluation_status, "completed")
+        self.assertTrue(session.is_completed)
+        self.assertEqual(session.finalized_result_version, 1)
+        self.assertTrue(can_download_session_pdf(session))
+
+    @patch("mocktest.tasks.evaluate_user_response.delay")
+    def test_admin_requeue_button_on_a_marked_answer_changes_nothing(self, mock_delay):
+        session, saved = self._finalize_single_answer()
+        staff = get_user_model().objects.create_user(
+            username="trainer", is_staff=True, is_superuser=True,
+        )
+        self.client.force_login(staff)
+
+        page = self.client.get(
+            f"/admin/mocktest/userresponse/{saved.pk}/retry-evaluation/",
+            follow=True,
+        )
+
+        saved.refresh_from_db()
+        session.refresh_from_db()
+        messages = [str(message) for message in page.context["messages"]]
+        self.assertIn(
+            f"Response {saved.pk} is already marked for this answer; nothing was requeued.",
+            messages,
+        )
+        self.assertEqual(saved.evaluation_status, "completed")
+        self.assertTrue(session.is_completed)
+
+    @patch("mocktest.tasks.evaluate_user_response.delay")
+    def test_requeue_repairs_an_answer_left_pending_after_marking(self, mock_delay):
+        session, saved = self._finalize_single_answer()
+        # The state an earlier requeue of a marked answer used to leave behind.
+        UserResponse.objects.filter(pk=saved.pk).update(evaluation_status="pending")
+        recalculate_session_state(session.pk)
+        session.refresh_from_db()
+        self.assertFalse(session.is_completed)
+
+        queue_response_evaluation(saved)
+
+        saved.refresh_from_db()
+        session.refresh_from_db()
+        self.assertEqual(saved.evaluation_status, "completed")
+        self.assertTrue(session.is_completed)
+        self.assertEqual(session.finalized_result_version, 1)
+        self.assertEqual(SessionResult.objects.filter(session=session).count(), 1)
+
+    @patch("mocktest.tasks.evaluate_user_response.delay")
+    def test_requeue_after_an_engine_upgrade_still_remarks_the_answer(self, mock_delay):
+        session, saved = self._finalize_single_answer()
+        sent_before = mock_delay.call_count
+
+        with override_settings(EVALUATION_ENGINE_VERSION="pte-evaluation-next"):
+            queue_response_evaluation(saved)
+
+        saved.refresh_from_db()
+        session.refresh_from_db()
+        self.assertEqual(mock_delay.call_count, sent_before + 1)
+        self.assertEqual(saved.evaluation_status, "pending")
+        self.assertFalse(session.is_completed)
 
     @patch("mocktest.tasks.evaluate_user_response.delay")
     def test_finalized_pdf_context_uses_immutable_result_snapshot(self, mock_delay):

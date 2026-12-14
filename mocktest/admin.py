@@ -675,7 +675,12 @@ class UserResponseAdmin(ModelAdmin):
                 mode = queue_response_evaluation(response)
                 self.message_user(
                     request,
-                    f"Response {response.id} queued for {mode}.",
+                    (
+                        f"Response {response.id} is already marked for this "
+                        "answer; nothing was requeued."
+                    )
+                    if mode == "already_completed"
+                    else f"Response {response.id} queued for {mode}.",
                 )
             except EvaluationQueueUnavailable as exc:
                 self.message_user(request, str(exc), level=messages.ERROR)
@@ -684,6 +689,7 @@ class UserResponseAdmin(ModelAdmin):
 
     def requeue_selected_evaluations(self, request, queryset):
         queued = 0
+        already_marked = 0
         queue_failures = 0
         non_retryable = 0
         for response in queryset.select_related("question__subsection"):
@@ -693,14 +699,17 @@ class UserResponseAdmin(ModelAdmin):
             if response.evaluation_status in ("transcribing", "evaluating"):
                 continue
             try:
-                queue_response_evaluation(response)
-                queued += 1
+                if queue_response_evaluation(response) == "already_completed":
+                    already_marked += 1
+                else:
+                    queued += 1
             except EvaluationQueueUnavailable:
                 queue_failures += 1
 
         self.message_user(
             request,
-            f"{queued} response(s) queued; {queue_failures} queueing failure(s); "
+            f"{queued} response(s) queued; {already_marked} already marked (unchanged); "
+            f"{queue_failures} queueing failure(s); "
             f"{non_retryable} require replacement input.",
             level=(
                 messages.ERROR
@@ -947,7 +956,12 @@ class SingleResponseAdmin(ModelAdmin):
                 mode = queue_response_evaluation(response)
                 self.message_user(
                     request,
-                    f"Single response {response.id} queued for {mode}.",
+                    (
+                        f"Single response {response.id} is already marked for this "
+                        "answer; nothing was requeued."
+                    )
+                    if mode == "already_completed"
+                    else f"Single response {response.id} queued for {mode}.",
                 )
             except EvaluationQueueUnavailable as exc:
                 self.message_user(request, str(exc), level=messages.ERROR)
@@ -956,6 +970,7 @@ class SingleResponseAdmin(ModelAdmin):
 
     def requeue_selected_evaluations(self, request, queryset):
         queued = 0
+        already_marked = 0
         queue_failures = 0
         non_retryable = 0
         for response in queryset.select_related("question__subsection"):
@@ -965,14 +980,17 @@ class SingleResponseAdmin(ModelAdmin):
             if response.evaluation_status in ("transcribing", "evaluating"):
                 continue
             try:
-                queue_response_evaluation(response)
-                queued += 1
+                if queue_response_evaluation(response) == "already_completed":
+                    already_marked += 1
+                else:
+                    queued += 1
             except EvaluationQueueUnavailable:
                 queue_failures += 1
 
         self.message_user(
             request,
-            f"{queued} single response(s) queued; {queue_failures} queueing failure(s); "
+            f"{queued} single response(s) queued; {already_marked} already marked (unchanged); "
+            f"{queue_failures} queueing failure(s); "
             f"{non_retryable} require replacement input.",
             level=(
                 messages.ERROR

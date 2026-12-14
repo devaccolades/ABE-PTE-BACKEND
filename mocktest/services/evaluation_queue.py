@@ -71,17 +71,33 @@ def prepare_response_evaluation(response):
         raise EvaluationInputUnavailable(input_issue.message)
 
     with transaction.atomic():
-        response.evaluation_status = "pending"
-        response.evaluation_stage = ""
-        response.evaluation_error = ""
-        response.save(
-            update_fields=[
-                "evaluation_status",
-                "evaluation_stage",
-                "evaluation_error",
-            ]
-        )
         job, event = prepare_evaluation_dispatch(response)
+        already_marked = (
+            event is None and job.status == "completed" and response.evaluated
+        )
+        if already_marked:
+            # This exact answer was already marked by the current engine, so
+            # nothing will run. Resetting it to "pending" would leave it (and
+            # its session) stuck forever; repair any answer an earlier requeue
+            # left that way instead.
+            repaired = type(response).objects.filter(
+                pk=response.pk,
+                evaluated=True,
+                evaluation_status="pending",
+            ).update(evaluation_status="completed")
+            if repaired:
+                response.evaluation_status = "completed"
+        else:
+            response.evaluation_status = "pending"
+            response.evaluation_stage = ""
+            response.evaluation_error = ""
+            response.save(
+                update_fields=[
+                    "evaluation_status",
+                    "evaluation_stage",
+                    "evaluation_error",
+                ]
+            )
         if hasattr(response, "user_session_id"):
             from mocktest.services.session_finalization import (
                 recalculate_session_state,

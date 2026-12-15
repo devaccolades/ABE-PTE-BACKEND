@@ -15,7 +15,11 @@ from .services.pdf_service import generate_session_pdf
 from .services.question_config import SUBQUESTION_SUBSECTIONS
 from .services.evaluation_status import can_download_session_pdf
 from .services.openai_status import openai_status
-from .services.evaluation_input import response_input_issue
+from .services.evaluation_input import (
+    NO_SPEECH_ANSWER_STATUS,
+    response_input_issue,
+    scored_zero_for_no_speech,
+)
 from .services.session_finalization import complete_session_submission
 from .services.evaluation_queue import (
     EvaluationQueueUnavailable,
@@ -36,6 +40,14 @@ def add_api_limit_warning(modeladmin, request):
 
 
 def evaluation_status_badge(obj):
+    if obj.evaluation_status == "completed" and scored_zero_for_no_speech(obj):
+        return format_html(
+            '<span style="color:#f59e0b;font-weight:bold;" title="{}">'
+            "No speech: check recording</span>",
+            "Scored zero because no speech was detected. Listen to the recording; "
+            "requeue it if the candidate did answer.",
+        )
+
     if obj.evaluation_status == "completed" or obj.evaluated:
         return format_html('<span style="color:#22c55e;font-weight:bold;">Evaluated</span>')
 
@@ -63,6 +75,23 @@ def evaluation_status_badge(obj):
         return format_html('<span style="color:#94a3b8;">Pending transcription</span>')
 
     return format_html('<span style="color:#94a3b8;">Pending evaluation</span>')
+
+
+class NoSpeechFilter(admin.SimpleListFilter):
+    """Find zero-scored recordings a trainer should listen to."""
+
+    title = "speech"
+    parameter_name = "speech"
+
+    def lookups(self, request, model_admin):
+        return (("none", "No speech detected"),)
+
+    def queryset(self, request, queryset):
+        if self.value() == "none":
+            return queryset.filter(
+                evaluation_result__evaluation__answer_status=NO_SPEECH_ANSWER_STATUS
+            )
+        return queryset
 
 
 def audio_recording_link(obj):
@@ -124,13 +153,15 @@ class UserResponseInline(TabularInline):
     extra = 0
     can_delete = False
     ordering = ['submitted_at']
+    # Shown through evaluation_badge; excluded so it cannot be edited here.
+    exclude = ('evaluation_status',)
 
     readonly_fields = (
         'question',
         'response_display',
         'audio_recording',
         'scores_display',
-        'evaluation_status',
+        'evaluation_badge',
         'evaluated',
         'submitted_at',
     )
@@ -167,10 +198,13 @@ class UserResponseInline(TabularInline):
 
     scores_display.short_description = "Scores"
 
-    def evaluation_status(self, obj):
+    # Not named evaluation_status: Django renders the model field of that name
+    # and would never call this method.
+    def evaluation_badge(self, obj):
         return evaluation_status_badge(obj)
 
-    evaluation_status.short_description = "Evaluation Status"
+    evaluation_badge.short_description = "Evaluation Status"
+    evaluation_badge.admin_order_field = "evaluation_status"
 # =========================
 # CORE ADMINS
 # =========================
@@ -592,12 +626,18 @@ class UserResponseAdmin(ModelAdmin):
         'question',
         'audio_recording',
         'evaluated',
-        'evaluation_status',
+        'evaluation_badge',
         'retry_evaluation',
         'submitted_at',
     )
 
-    list_filter = ('mock_test', 'evaluated', 'evaluation_status', 'evaluation_stage')
+    list_filter = (
+        'mock_test',
+        'evaluated',
+        'evaluation_status',
+        'evaluation_stage',
+        NoSpeechFilter,
+    )
     search_fields = ('user_session__name', 'question__text')
 
     readonly_fields = (
@@ -616,10 +656,13 @@ class UserResponseAdmin(ModelAdmin):
         add_api_limit_warning(self, request)
         return super().changelist_view(request, extra_context=extra_context)
 
-    def evaluation_status(self, obj):
+    # Not named evaluation_status: Django renders the model field of that name
+    # and would never call this method.
+    def evaluation_badge(self, obj):
         return evaluation_status_badge(obj)
 
-    evaluation_status.short_description = "Evaluation Status"
+    evaluation_badge.short_description = "Evaluation Status"
+    evaluation_badge.admin_order_field = "evaluation_status"
 
     def audio_recording(self, obj):
         return audio_recording_link(obj)
@@ -870,7 +913,7 @@ class SingleResponseAdmin(ModelAdmin):
         'question',
         'audio_recording',
         'evaluated',
-        'evaluation_status',
+        'evaluation_badge',
         'retry_evaluation',
         'submitted_at',
     )
@@ -880,6 +923,7 @@ class SingleResponseAdmin(ModelAdmin):
         'evaluated',
         'evaluation_status',
         'evaluation_stage',
+        NoSpeechFilter,
     )
     readonly_fields = (
         'submitted_at',
@@ -897,10 +941,13 @@ class SingleResponseAdmin(ModelAdmin):
         add_api_limit_warning(self, request)
         return super().changelist_view(request, extra_context=extra_context)
 
-    def evaluation_status(self, obj):
+    # Not named evaluation_status: Django renders the model field of that name
+    # and would never call this method.
+    def evaluation_badge(self, obj):
         return evaluation_status_badge(obj)
 
-    evaluation_status.short_description = "Evaluation Status"
+    evaluation_badge.short_description = "Evaluation Status"
+    evaluation_badge.admin_order_field = "evaluation_status"
 
     def audio_recording(self, obj):
         return audio_recording_link(obj)

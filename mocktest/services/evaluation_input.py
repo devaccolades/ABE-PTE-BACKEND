@@ -6,6 +6,9 @@ from examinor.scoring.task_contracts import (
 )
 
 
+# evaluation_result["evaluation"]["answer_status"] of a recording scored zero
+# because transcription heard no words.
+NO_SPEECH_ANSWER_STATUS = "no_speech"
 MISSING_RESPONSE_AUDIO_CODE = "response_audio_missing"
 MISSING_RESPONSE_AUDIO_MESSAGE = (
     "Original response audio is missing; upload a replacement recording before "
@@ -34,6 +37,15 @@ def question_requires_audio(question):
     if subsection is None:
         return False
     return get_task_contract(subsection.name).requires_response_audio
+
+
+def scored_zero_for_no_speech(response):
+    result = response.evaluation_result
+    evaluation = result.get("evaluation") if isinstance(result, dict) else None
+    return (
+        isinstance(evaluation, dict)
+        and evaluation.get("answer_status") == NO_SPEECH_ANSWER_STATUS
+    )
 
 
 def response_input_issue(response):

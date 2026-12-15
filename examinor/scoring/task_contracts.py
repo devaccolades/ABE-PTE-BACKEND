@@ -280,6 +280,25 @@ def has_usable_transcript(transcribed_audio_data):
     return isinstance(legacy_text, str) and bool(legacy_text.strip())
 
 
+def recording_has_no_speech(transcribed_audio_data):
+    """True when transcription finished and heard no words.
+
+    A transcript that was never produced is not evidence of silence, so this
+    needs the measured audio length that only a finished transcription stores.
+    """
+    if not isinstance(transcribed_audio_data, Mapping):
+        return False
+    transcription = transcribed_audio_data.get("transcription")
+    metadata = transcribed_audio_data.get("audio_metadata")
+    return (
+        isinstance(transcription, Mapping)
+        and isinstance(transcription.get("text"), str)
+        and isinstance(metadata, Mapping)
+        and metadata.get("duration_seconds") is not None
+        and not has_usable_transcript(transcribed_audio_data)
+    )
+
+
 def inspect_answer_payload(
     subsection_name,
     answer_data,

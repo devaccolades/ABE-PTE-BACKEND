@@ -13,6 +13,7 @@ from django.conf import settings
 from django.db import DatabaseError
 from django.utils import timezone
 from mocktest.services.evaluation_input import (
+    NO_SPEECH_ANSWER_STATUS,
     question_requires_audio,
     response_input_issue,
 )
@@ -26,6 +27,7 @@ from examinor.scoring.task_contracts import (
     PayloadStatus,
     has_usable_transcript,
     inspect_answer_payload,
+    recording_has_no_speech,
     get_task_contract,
 )
 from examinor.scoring.validators import (
@@ -159,6 +161,16 @@ def validation_rubric_for_subsection(subsection):
     if uses_rule_evaluation(subsection):
         return subsection.rubric
     return build_task_rubric(subsection)
+
+
+def build_no_speech_evaluation_result(subsection):
+    """Zero for a recording in which transcription heard no words."""
+    result = build_unanswered_evaluation_result(subsection)
+    result["evaluation"]["answer_status"] = NO_SPEECH_ANSWER_STATUS
+    result["evaluation"]["feedback"]["summary"] = (
+        "No speech was detected in the recording. This question received zero."
+    )
+    return result
 
 
 def build_unanswered_evaluation_result(subsection):
@@ -520,9 +532,15 @@ def evaluate_user_response(self, user_answer_id, question_id):
         subsection = question.subsection.name
         subsection_obj = question.subsection
 
+        no_speech = False
         if question_requires_audio(question):
-            if not has_usable_transcript(user_answer.transcribed_audio_data):
-                input_issue = response_input_issue(user_answer)
+            input_issue = response_input_issue(user_answer)
+            no_speech = input_issue is None and recording_has_no_speech(
+                user_answer.transcribed_audio_data
+            )
+            if not no_speech and not has_usable_transcript(
+                user_answer.transcribed_audio_data
+            ):
                 if input_issue:
                     error = input_issue.message
                     extra = {
@@ -546,7 +564,9 @@ def evaluate_user_response(self, user_answer_id, question_id):
 
         payload_inspection = inspect_response_answer(user_answer, subsection)
 
-        if payload_inspection.status == PayloadStatus.UNANSWERED:
+        if no_speech:
+            evaluation_result = build_no_speech_evaluation_result(subsection_obj)
+        elif payload_inspection.status == PayloadStatus.UNANSWERED:
             evaluation_result = build_unanswered_evaluation_result(subsection_obj)
         elif uses_rule_evaluation(subsection_obj):
             evaluation_result = run_rule_evaluation(
@@ -770,9 +790,15 @@ def evaluate_single_response(self, user_answer_id, question_id):
         subsection = question.subsection.name
         subsection_obj = question.subsection
 
+        no_speech = False
         if question_requires_audio(question):
-            if not has_usable_transcript(user_answer.transcribed_audio_data):
-                input_issue = response_input_issue(user_answer)
+            input_issue = response_input_issue(user_answer)
+            no_speech = input_issue is None and recording_has_no_speech(
+                user_answer.transcribed_audio_data
+            )
+            if not no_speech and not has_usable_transcript(
+                user_answer.transcribed_audio_data
+            ):
                 if input_issue:
                     error = input_issue.message
                     extra = {
@@ -796,7 +822,9 @@ def evaluate_single_response(self, user_answer_id, question_id):
 
         payload_inspection = inspect_response_answer(user_answer, subsection)
 
-        if payload_inspection.status == PayloadStatus.UNANSWERED:
+        if no_speech:
+            evaluation_result = build_no_speech_evaluation_result(subsection_obj)
+        elif payload_inspection.status == PayloadStatus.UNANSWERED:
             evaluation_result = build_unanswered_evaluation_result(subsection_obj)
         elif uses_rule_evaluation(subsection_obj):
             evaluation_result = run_rule_evaluation(

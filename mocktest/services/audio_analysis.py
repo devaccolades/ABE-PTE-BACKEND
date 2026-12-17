@@ -20,7 +20,7 @@ def analyse_speech(
     pronunciation_band, pronunciation_justification = map_pronunciation_band(recognition)
 
     return {
-        "analysis_version": "speech-evidence-v3",
+        "analysis_version": "speech-evidence-v4",
         "audio_metadata": {
             "duration_seconds": max(float(audio_duration or 0), 0.0),
             "num_words": len(tokens),
@@ -173,9 +173,9 @@ def analyse_recognition_confidence(segments):
 
     average_log_probability = weighted_log_probability / total_weight
     average_no_speech_probability = weighted_no_speech / total_weight
-    confidence = math.exp(min(average_log_probability, 0.0)) * (
-        1.0 - min(max(average_no_speech_probability, 0.0), 1.0)
-    )
+    # The no-speech probability is reported but not mixed in: it describes silence
+    # and background noise in the recording, not how the words were pronounced.
+    confidence = math.exp(min(average_log_probability, 0.0))
     return {
         "evidence_available": True,
         "confidence": round(confidence, 4),

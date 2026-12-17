@@ -87,7 +87,7 @@ Compilation must fail rather than silently repair or cap evidence when:
 
 ### Speech evidence guardrails
 
-New audio evaluations store `speech-evidence-v2` analytics. Fluency is measured
+New audio evaluations store `speech-evidence-v4` analytics. Fluency is measured
 from speech rate, timestamp gaps, fillers, immediate repetitions, restarts, and
 continuous word runs. Pronunciation is capped by acoustic recognition confidence;
 the system does not synthesize pronunciation evidence when confidence metadata is
@@ -95,6 +95,17 @@ unavailable. Read Aloud and Repeat Sentence content is additionally capped by
 deterministic word-sequence alignment with the presented text. These caps can
 reduce an AI criterion score but never increase it, and each reduction is stored
 in `score_guardrails` with its reason and evidence.
+
+Repeat Sentence content also has a minimum, the one place a guardrail can raise
+an AI score. Counting the reference words repeated in order, all of them earns at
+least 3 and half or more earns at least 2. Hesitations, immediate repeats and
+hyphens are ignored; a changed, missing or inserted word rules out the automatic
+3. It is a minimum rather than the final score because a transcript can write a
+correct word differently ("4" for "four"). Raises are stored with the reason
+`reference_word_count`.
+
+Curly and straight apostrophes are the same character when answers are compared
+with a key (Read Aloud, Repeat Sentence, Write from Dictation, typed blanks).
 
 ## Gate Policy
 
@@ -603,6 +614,18 @@ excluded; the whole-recording rate remains available as `recording_rate_wpm`.
 Absent/invalid word timing produces no measured fluency band. Existing heuristic
 fluency thresholds are unchanged; they are application policy, not published
 Pearson numeric cutoffs. Very slow or rushed delivery can cap oral fluency.
+
+`speech-evidence-v4` removes the no-speech probability from the pronunciation
+confidence, which is now the recognition probability alone. Silence or background
+noise describes the recording, not the candidate's pronunciation. The probability
+is still stored as evidence and still used by the reliability hold below. Answers
+already marked keep their stored v2/v3 band.
+
+The pronunciation thresholds (0.88/0.76/0.62/0.45) are not calibrated. Between 12
+October and 15 December 2026 no Repeat Sentence answer scored above 3/5 with them.
+`manage.py export_pronunciation_samples --output <new folder>` copies a spread of
+recordings, without names or system marks, for trainers to score before the
+thresholds are changed.
 
 Speed alone does not change pronunciation. The current pronunciation band is
 explicitly an ASR-confidence proxy, not phoneme-level pronunciation assessment;

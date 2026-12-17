@@ -5,11 +5,18 @@ from difflib import SequenceMatcher
 from html import unescape
 
 from examinor.services.prompt_builder import evaluation_answer_text
+from examinor.services.text_normalization import straighten_apostrophes
+from mocktest.services.audio_analysis import FILLERS
 
 
 WORD_RE = re.compile(r"[^\W_]+(?:['-][^\W_]+)?", re.UNICODE)
 HTML_TAG_RE = re.compile(r"<[^>]+>")
 REFERENCE_CONTENT_TASKS = {"read_aloud", "repeat_sentence"}
+MEASURED_EVIDENCE_VERSIONS = {
+    "speech-evidence-v2",
+    "speech-evidence-v3",
+    "speech-evidence-v4",
+}
 
 
 def apply_speech_score_guardrails(
@@ -19,7 +26,11 @@ def apply_speech_score_guardrails(
     question_text,
     evaluation_payload,
 ):
-    """Cap speech scores using deterministic evidence stored with the transcript."""
+    """Limit speech scores using evidence stored with the transcript.
+
+    Scores are only ever lowered, except Repeat Sentence content: the words that
+    were repeated set a minimum band as well.
+    """
     result = deepcopy(evaluation)
     scores = result.get("scores")
     if not isinstance(scores, dict):
@@ -46,6 +57,14 @@ def apply_speech_score_guardrails(
             answer,
             maximum,
         )
+        content_floor, matched_words, reference_words = 0.0, 0, 0
+        if task_type == "repeat_sentence":
+            content_floor, matched_words, reference_words = _repeat_content_floor(
+                reference_text,
+                answer,
+                maximum,
+            )
+            content_cap = max(content_cap, content_floor)
         _cap_score(
             scores,
             "content",
@@ -57,8 +76,20 @@ def apply_speech_score_guardrails(
                 "reference_source": reference_source,
             },
         )
+        _raise_score(
+            scores,
+            "content",
+            content_floor,
+            adjustments,
+            reason="reference_word_count",
+            evidence={
+                "matched_words": matched_words,
+                "reference_words": reference_words,
+                "reference_source": reference_source,
+            },
+        )
 
-    if transcript_data.get("analysis_version") in {"speech-evidence-v2", "speech-evidence-v3"}:
+    if transcript_data.get("analysis_version") in MEASURED_EVIDENCE_VERSIONS:
         fluency_band = _nested_number(
             transcript_data,
             "fluency_analysis",
@@ -130,6 +161,72 @@ def _content_cap(task_type, reference, answer, maximum):
     return float(cap), round(similarity, 4)
 
 
+def _repeat_content_floor(reference, answer, maximum):
+    """Lowest Repeat Sentence content band the repeated words justify.
+
+    Every word in order earns 3 and at least half of them earns 2. This is only
+    a minimum because a transcript may spell a correct word differently, such as
+    "4" for "four"; the model may still score those answers higher.
+    """
+    expected = _spoken_words(reference)
+    spoken = _spoken_words(answer)
+    if not expected:
+        return 0.0, 0, 0
+    matched = _words_in_order(expected, spoken)
+    exact = any(
+        spoken[start:start + len(expected)] == expected
+        for start in range(len(spoken) - len(expected) + 1)
+    )
+    if exact:
+        floor = 3.0
+    elif matched * 2 >= len(expected):
+        floor = 2.0
+    else:
+        floor = 0.0
+    return min(floor, maximum), matched, len(expected)
+
+
+def _spoken_words(value):
+    """Words without the hesitations and repeats that content ignores."""
+    words = []
+    for word in _tokens(str(value or "").replace("-", " ")):
+        if word not in FILLERS and (not words or words[-1] != word):
+            words.append(word)
+    return words
+
+
+def _words_in_order(expected, spoken):
+    """Length of the longest common subsequence of two word lists."""
+    previous = [0] * (len(spoken) + 1)
+    for word in expected:
+        current = [0]
+        for index, candidate in enumerate(spoken, start=1):
+            current.append(
+                previous[index - 1] + 1
+                if word == candidate
+                else max(previous[index], current[-1])
+            )
+        previous = current
+    return previous[-1]
+
+
+def _raise_score(scores, key, floor, adjustments, *, reason, evidence):
+    payload = scores.get(key)
+    if not isinstance(payload, dict):
+        return
+    current = float(payload.get("score") or 0)
+    if current >= floor:
+        return
+    payload["score"] = floor
+    adjustments.append({
+        "criterion": key,
+        "original_score": current,
+        "adjusted_score": floor,
+        "reason": reason,
+        "evidence": evidence,
+    })
+
+
 def _cap_score(scores, key, cap, adjustments, *, reason, evidence=None):
     payload = scores.get(key)
     if not isinstance(payload, dict):
@@ -156,7 +253,7 @@ def _transcript_text(transcript_data):
 
 
 def _tokens(value):
-    text = unescape(HTML_TAG_RE.sub(" ", str(value or "")))
+    text = straighten_apostrophes(unescape(HTML_TAG_RE.sub(" ", str(value or ""))))
     return [token.casefold() for token in WORD_RE.findall(text)]
 
 

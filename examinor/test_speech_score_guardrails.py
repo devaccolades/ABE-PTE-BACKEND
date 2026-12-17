@@ -36,6 +36,20 @@ class SpeechScoreGuardrailTests(SimpleTestCase):
         self.assertEqual(result["weighted_score"], 5.0)
         self.assertEqual(len(result["score_guardrails"]), 3)
 
+    def test_every_measured_evidence_version_limits_pronunciation(self):
+        for version in ("speech-evidence-v2", "speech-evidence-v3", "speech-evidence-v4"):
+            with self.subTest(version=version):
+                result = apply_speech_score_guardrails(
+                    {"scores": {"pronunciation": {"score": 5.0, "max": 5.0}}},
+                    task_type="describe_image",
+                    question_text="",
+                    evaluation_payload={"transcribed_audio_data": {
+                        "analysis_version": version,
+                        "pronunciation_analysis": {"overall_score_0_to_5": 3},
+                    }},
+                )
+                self.assertEqual(result["scores"]["pronunciation"]["score"], 3.0)
+
     def test_exact_repeat_sentence_keeps_full_content(self):
         sentence = "Students must submit the assignment before Friday"
         evaluation = {

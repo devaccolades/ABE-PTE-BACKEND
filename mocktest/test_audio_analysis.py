@@ -24,7 +24,7 @@ class SpeechAnalysisTests(SimpleTestCase):
             [{"start": 0, "end": 4, "avg_logprob": -0.08, "no_speech_prob": 0.01}],
         )
 
-        self.assertEqual(result["analysis_version"], "speech-evidence-v3")
+        self.assertEqual(result["analysis_version"], "speech-evidence-v4")
         self.assertEqual(result["fluency_analysis"]["overall_score_0_to_5"], 5)
         self.assertEqual(result["pronunciation_analysis"]["overall_score_0_to_5"], 5)
 
@@ -80,3 +80,18 @@ class SpeechAnalysisTests(SimpleTestCase):
                 result = analyse_speech("some spoken words", timing, 2)
                 self.assertIsNone(result["fluency_analysis"]["overall_score_0_to_5"])
 
+    def test_silence_in_the_recording_does_not_lower_pronunciation(self):
+        text = "clear continuous speech should receive strong measurable evidence today"
+        results = [
+            analyse_speech(text, timestamps(text), 4, [
+                {"start": 0, "end": 4, "avg_logprob": -0.4993, "no_speech_prob": no_speech},
+            ])["pronunciation_analysis"]
+            for no_speech in (0.01, 0.4079)
+        ]
+
+        self.assertEqual(
+            results[0]["overall_score_0_to_5"], results[1]["overall_score_0_to_5"],
+        )
+        self.assertEqual(results[1]["asr_confidence_proxy"], 0.607)
+        # Still recorded, so a recording can be checked for noise or silence.
+        self.assertEqual(results[1]["average_no_speech_probability"], 0.4079)

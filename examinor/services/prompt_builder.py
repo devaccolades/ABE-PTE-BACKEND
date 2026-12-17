@@ -5,7 +5,7 @@ from examinor.services.template_content import template_assessment_instructions
 from examinor.services.strict_form import strict_form_instructions
 
 
-PROMPT_VERSION = "pte-evaluation-prompt-v8"
+PROMPT_VERSION = "pte-evaluation-prompt-v9"
 MAX_CANDIDATE_RESPONSE_CHARS = 12000
 MAX_REFERENCE_MATERIAL_CHARS = 12000
 
@@ -184,7 +184,13 @@ def build_prompt(task_type: str, question_text: str, evaluation_payload: dict, r
 - error.type must be exactly "spelling" or "grammar".
 - error.text must be an exact, case-preserving substring copied from CANDIDATE_RESPONSE.
 - Keep error.text to the shortest useful word or phrase; do not paraphrase it.
+- error.suggestion must differ from error.text. If nothing needs to change, it is
+  not an error and must be left out.
+- error.explanation must describe the change actually made in error.suggestion.
 - Do not include style preferences as grammar errors.
+- A semicolon joining two complete clauses is correct, with or without a connective
+  such as "; moreover," or "; however,". Do not report it as an error or lower the
+  grammar score for it. An incorrectly used semicolon is still a grammar error.
 - Do not report informal but correctly spelled words as spelling errors.
 - Treat an unambiguous mistyped word as a spelling error even when the mistype is
   itself a valid English word. For example, "taking about" -> "talking about" is

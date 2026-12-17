@@ -12,6 +12,7 @@ from mocktest.services.audio_analysis import FILLERS
 WORD_RE = re.compile(r"[^\W_]+(?:['-][^\W_]+)?", re.UNICODE)
 HTML_TAG_RE = re.compile(r"<[^>]+>")
 REFERENCE_CONTENT_TASKS = {"read_aloud", "repeat_sentence"}
+REPEAT_SENTENCE_MINIMUM_WORDS = 3
 MEASURED_EVIDENCE_VERSIONS = {
     "speech-evidence-v2",
     "speech-evidence-v3",
@@ -164,7 +165,8 @@ def _content_cap(task_type, reference, answer, maximum):
 def _repeat_content_floor(reference, answer, maximum):
     """Lowest Repeat Sentence content band the repeated words justify.
 
-    Every word in order earns 3 and at least half of them earns 2. This is only
+    Every word in order earns 3, at least half of them earns 2 and any three
+    earn 1, so a partly repeated sentence is not zeroed. This is only
     a minimum because a transcript may spell a correct word differently, such as
     "4" for "four"; the model may still score those answers higher.
     """
@@ -181,6 +183,8 @@ def _repeat_content_floor(reference, answer, maximum):
         floor = 3.0
     elif matched * 2 >= len(expected):
         floor = 2.0
+    elif matched >= REPEAT_SENTENCE_MINIMUM_WORDS:
+        floor = 1.0
     else:
         floor = 0.0
     return min(floor, maximum), matched, len(expected)

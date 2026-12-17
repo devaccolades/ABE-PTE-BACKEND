@@ -617,6 +617,10 @@ class UserMockTestSession(models.Model):
         self.save(update_fields=["is_completed"])
         return True
 
+    def __str__(self):
+        # The short ID tells apart two attempts by the same candidate.
+        return f"{self.name} ({self.session_id[:8]})"
+
     def mark_submission_completed(self):
         """Idempotently record that the candidate finished submitting the exam."""
         if self.manifest_version:

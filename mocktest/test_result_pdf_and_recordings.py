@@ -13,6 +13,7 @@ from mocktest.models import (
     Question,
     QuestionOption,
     Section,
+    SessionResult,
     SingleResponse,
     SubSection,
     UserMockTestSession,
@@ -173,6 +174,139 @@ class ResultPdfCorrectAnswerTests(TestCase):
         entry = self._response_entry(build_session_pdf_context(session))
 
         self.assertEqual(entry["correct_answer"]["lines"], ["Paris"])
+
+
+class ResultPdfScoreTableTests(TestCase):
+    def setUp(self):
+        self.mock_test = MockTest.objects.create(title="Score table exam")
+        reading = Section.objects.create(name="Reading")
+        listening = Section.objects.create(name="Listening")
+        self.reading_mts = MockTestSection.objects.create(mock_test=self.mock_test, section=reading, order=1)
+        listening_mts = MockTestSection.objects.create(mock_test=self.mock_test, section=listening, order=2)
+        choice = SubSection.objects.create(section=reading, name="mc_single", order=1, evaluation_type="rule")
+        words = SubSection.objects.create(
+            section=listening, name="highlight_incorrect_words", order=1, evaluation_type="rule",
+        )
+        self.choice = Question.objects.create(
+            mock_test_section=self.reading_mts, subsection=choice, name="R-1", text="Pick one.",
+            reading_score_max=4,
+        )
+        self.words = Question.objects.create(
+            mock_test_section=listening_mts, subsection=words, name="L-1", text="Find the words.",
+            reading_score_max=2, listening_score_max=10,
+        )
+
+    def _session(self, **fields):
+        return UserMockTestSession.objects.create(
+            name="Candidate", session_id="score-table-session", mock_test=self.mock_test, **fields,
+        )
+
+    def _finalized_context(self):
+        session = self._session(finalized_result_version=1)
+
+        def item(question, section, subsection, maxima, scores):
+            return {
+                "order": question.pk, "question_id": question.pk, "section": section,
+                "subsection": subsection, "status": "answered", "question": {"text": question.text},
+                "skill_maxima": maxima,
+                "response": {"id": question.pk, "answer_data": "", "scores": scores} if scores else None,
+            }
+
+        SessionResult.objects.create(
+            session=session, version=1, engine_version="test", scoring_mode=session.scoring_mode,
+            expected_question_count=2, resolved_question_count=2, evaluated_response_count=1,
+            overall_score=39.38, content_hash="score-table",
+            skill_scores={
+                "speaking": {"awarded": 0, "maximum": 0, "scaled": 0},
+                "writing": {"awarded": 0, "maximum": 0, "scaled": 0},
+                "reading": {"awarded": 2, "maximum": 6, "scaled": 30},
+                "listening": {"awarded": 5, "maximum": 10, "scaled": 45},
+            },
+            response_snapshot=[
+                item(self.choice, "Reading", "mc_single", {"reading": 4}, None),
+                item(self.words, "Listening", "highlight_incorrect_words",
+                     {"speaking": 0, "reading": 2, "listening": 10}, {"reading": 2, "listening": 5}),
+            ],
+        )
+        return build_session_pdf_context(session)
+
+    def test_finalized_pdf_shows_how_the_marks_make_the_overall_score(self):
+        context = self._finalized_context()
+
+        self.assertEqual(context["score_table"], {
+            "rows": [
+                {"label": "Reading", "awarded": 2.0, "maximum": 6.0, "scaled": 30},
+                {"label": "Listening", "awarded": 5.0, "maximum": 10.0, "scaled": 45},
+            ],
+            "total": {"awarded": 7.0, "maximum": 16.0, "scaled": 39.38},
+        })
+        html = render_to_string("pdf/session_report.html", context)
+        self.assertIn("How the overall score is worked out", html)
+        self.assertIn("7.00 ÷ 16.00 × 90 = 39.38", html)
+
+    def test_each_question_shows_marks_only_for_the_skills_it_tests(self):
+        context = self._finalized_context()
+        unanswered = context["sections"][0]["subsections"][0]["responses"][0]
+        answered = context["sections"][1]["subsections"][0]["responses"][0]
+
+        self.assertEqual(unanswered["skill_marks"], [{"label": "Reading", "awarded": 0.0, "maximum": 4.0}])
+        self.assertEqual(answered["skill_marks"], [
+            {"label": "Reading", "awarded": 2.0, "maximum": 2.0},
+            {"label": "Listening", "awarded": 5.0, "maximum": 10.0},
+        ])
+        html = " ".join(render_to_string("pdf/session_report.html", context).split())
+        self.assertIn("Reading 2.00 / 2.00 | Listening 5.00 / 10.00", html)
+        self.assertNotIn("Speaking: 0.00", html)
+
+    def _older_context(self, total_score):
+        session = self._session(total_score=total_score)
+        for question, scores in (
+            (self.choice, {"reading_score_awarded": 0}),
+            (self.words, {"reading_score_awarded": 2, "listening_score_awarded": 5}),
+        ):
+            UserResponse.objects.create(
+                user_session=session, question=question, mock_test=self.mock_test,
+                answer_data="", evaluated=True, evaluation_status="completed", **scores,
+            )
+        return build_session_pdf_context(session)
+
+    def test_older_session_shows_the_same_table(self):
+        context = self._older_context(39.38)
+
+        self.assertEqual(context["score_table"]["total"], {"awarded": 7.0, "maximum": 16.0, "scaled": 39.38})
+        entry = context["sections"][1]["subsections"][0]["responses"][0]
+        self.assertEqual(entry["skill_marks"][1], {"label": "Listening", "awarded": 5.0, "maximum": 10.0})
+
+    def test_table_is_left_out_when_the_marks_do_not_make_the_stored_score(self):
+        context = self._older_context(50)
+
+        self.assertIsNone(context["score_table"])
+        self.assertNotIn(
+            "How the overall score is worked out", render_to_string("pdf/session_report.html", context),
+        )
+
+
+class CandidateNameInAdminTests(TestCase):
+    def test_user_responses_list_shows_the_candidate_instead_of_an_object_number(self):
+        mock_test = MockTest.objects.create(title="Names exam")
+        section = Section.objects.create(name="Reading")
+        mts = MockTestSection.objects.create(mock_test=mock_test, section=section, order=1)
+        subsection = SubSection.objects.create(
+            section=section, name="mc_single", order=1, evaluation_type="rule",
+        )
+        question = Question.objects.create(
+            mock_test_section=mts, subsection=subsection, name="R-1", text="Pick.", reading_score_max=1,
+        )
+        session = UserMockTestSession.objects.create(
+            name="Asha Nair", session_id="fcab7cb0-28f1-40cf-8153-318a9175e1dc", mock_test=mock_test,
+        )
+        UserResponse.objects.create(user_session=session, question=question, mock_test=mock_test)
+        self.client.force_login(get_user_model().objects.create_superuser("boss", "", "pw-unused"))
+
+        page = self.client.get("/admin/mocktest/userresponse/").content.decode()
+
+        self.assertIn("Asha Nair (fcab7cb0)", page)
+        self.assertNotIn("UserMockTestSession object", page)
 
 
 class RecordingFileNameTests(TestCase):

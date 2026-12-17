@@ -85,6 +85,25 @@ Compilation must fail rather than silently repair or cap evidence when:
 - a positive question maximum has no mapped criterion;
 - a mapping or gate policy references an unknown criterion or skill.
 
+### Grammar and spelling corrections
+
+A correction whose suggestion equals the quoted text (ignoring spacing and
+apostrophe style) is rejected. The evaluator is asked to repair it once; if it is
+still unchanged it is dropped and recorded in `feedback.annotation_issues`.
+Accepted corrections are narrowed to the words that change, keeping a neighbour
+only when needed to show an added or removed word or to point at one place in the
+answer. Dropping or narrowing a correction never changes the grammar score;
+spelling is still capped by the number of spelling corrections that remain.
+Prompt v9 tells the evaluator that a semicolon joining two complete clauses is
+correct.
+
+### Result PDF score table
+
+The session PDF lists marks earned, marks available and the score out of 90 for
+each skill, and the total. The overall score is total earned / total available x
+90, not the average of the skill scores. The table is left out for older sessions
+whose stored score does not match that calculation.
+
 ### Speech evidence guardrails
 
 New audio evaluations store `speech-evidence-v4` analytics. Fluency is measured
@@ -98,7 +117,9 @@ in `score_guardrails` with its reason and evidence.
 
 Repeat Sentence content also has a minimum, the one place a guardrail can raise
 an AI score. Counting the reference words repeated in order, all of them earns at
-least 3 and half or more earns at least 2. Hesitations, immediate repeats and
+least 3, half or more earns at least 2, and any three earn at least 1, so three
+words in order also pass the content gate. Common words count towards the three.
+Hesitations, immediate repeats and
 hyphens are ignored; a changed, missing or inserted word rules out the automatic
 3. It is a minimum rather than the final score because a transcript can write a
 correct word differently ("4" for "four"). Raises are stored with the reason

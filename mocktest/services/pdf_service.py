@@ -11,6 +11,7 @@ from reportlab.lib.styles import getSampleStyleSheet
 from mocktest.services.correct_answers import correct_answer_for
 from mocktest.services.evaluation_input import question_requires_audio
 from mocktest.services.session_finalization import (
+    SKILL_NAMES,
     _question_snapshot,
     current_session_result,
 )
@@ -250,7 +251,49 @@ def _score_percent(score, maximum=100):
         return 0
 
 
-def _skill_score(responses, skill):
+def _skill_marks(awarded, maxima):
+    """Marks for each skill a question tests."""
+    return [
+        {
+            "label": skill.title(),
+            "awarded": float(awarded.get(skill) or 0),
+            "maximum": float(maxima.get(skill) or 0),
+        }
+        for skill in SKILL_NAMES
+        if float(maxima.get(skill) or 0) > 0
+    ]
+
+
+def _score_table(skill_totals, overall_score):
+    """Show how the marks for each skill make up the overall score.
+
+    Returns None when they do not, as for an older session whose stored score was
+    worked out differently, so the report never explains a score incorrectly.
+    """
+    rows = [
+        {
+            "label": skill.title(),
+            "awarded": float(skill_totals[skill].get("awarded") or 0),
+            "maximum": float(skill_totals[skill].get("maximum") or 0),
+            "scaled": skill_totals[skill].get("scaled") or 0,
+        }
+        for skill in SKILL_NAMES
+        if float((skill_totals.get(skill) or {}).get("maximum") or 0) > 0
+    ]
+    awarded = sum(row["awarded"] for row in rows)
+    maximum = sum(row["maximum"] for row in rows)
+    if maximum <= 0:
+        return None
+    calculated = min(max(awarded / maximum * 90, 0), 90)
+    if abs(calculated - float(overall_score or 0)) > 0.011:
+        return None
+    return {
+        "rows": rows,
+        "total": {"awarded": awarded, "maximum": maximum, "scaled": overall_score or 0},
+    }
+
+
+def _skill_total(responses, skill):
     awarded_field = f"{skill}_score_awarded"
     maximum_field = f"{skill}_score_max"
     evaluated = [response for response in responses if response.evaluated]
@@ -260,10 +303,8 @@ def _skill_score(responses, skill):
         for response in evaluated
     )
 
-    if maximum <= 0:
-        return 0
-
-    return round(min((awarded / maximum) * 90, 90), 2)
+    scaled = round(min((awarded / maximum) * 90, 90), 2) if maximum > 0 else 0
+    return {"awarded": awarded, "maximum": maximum, "scaled": scaled}
 
 
 def _score_gate(evaluation_result):
@@ -532,7 +573,7 @@ def _build_finalized_session_pdf_context(session, result):
             ),
             "evaluation_stage": "finalized" if response else "submission",
             "evaluation_error": "",
-            "skill_scores": skill_scores,
+            "skill_marks": _skill_marks(skill_scores, skill_maxima),
             "scores": _score_items(scores, evaluation_result),
             "score_gate": _score_gate(evaluation_result),
             "feedback": _feedback_items(feedback),
@@ -563,6 +604,7 @@ def _build_finalized_session_pdf_context(session, result):
             skill: (skill_scores.get(skill) or {}).get("scaled", 0)
             for skill in ("speaking", "writing", "reading", "listening")
         } | {"overall": result.overall_score},
+        "score_table": _score_table(skill_scores, result.overall_score),
         "section_links": _section_links(sections),
         "evaluation_summary": {
             "total": result.expected_question_count,
@@ -737,12 +779,10 @@ def build_session_pdf_context(session):
             "evaluation_status": display_status,
             "evaluation_stage": r.evaluation_stage,
             "evaluation_error": r.evaluation_error,
-            "skill_scores": {
-                "speaking": r.speaking_score_awarded or 0,
-                "writing": r.writing_score_awarded or 0,
-                "reading": r.reading_score_awarded or 0,
-                "listening": r.listening_score_awarded or 0,
-            },
+            "skill_marks": _skill_marks(
+                {skill: getattr(r, f"{skill}_score_awarded") for skill in SKILL_NAMES},
+                {skill: getattr(question, f"{skill}_score_max") for skill in SKILL_NAMES},
+            ),
             "scores": _score_items(scores, eval_data),
             "score_gate": _score_gate(eval_data),
             "feedback": _feedback_items(feedback),
@@ -800,33 +840,19 @@ def build_session_pdf_context(session):
             )
         sections.append(section_data)
 
-    finalized_skills = finalized_result.skill_scores if finalized_result else {}
-
-    def displayed_skill(skill):
-        if skill in finalized_skills:
-            return finalized_skills[skill].get("scaled", 0)
-        return _skill_score(responses, skill)
+    skill_totals = {skill: _skill_total(responses, skill) for skill in SKILL_NAMES}
 
     return {
         "meta": {
             "name": session.name,
             "test": session.mock_test.title,
             "started_at": localtime(session.started_at),
-            "result_version": (
-                finalized_result.version if finalized_result else None
-            ),
+            "result_version": None,
         },
         "skills": {
-            "speaking": displayed_skill("speaking"),
-            "writing": displayed_skill("writing"),
-            "reading": displayed_skill("reading"),
-            "listening": displayed_skill("listening"),
-            "overall": (
-                finalized_result.overall_score
-                if finalized_result
-                else session.total_score
-            ),
-        },
+            skill: totals["scaled"] for skill, totals in skill_totals.items()
+        } | {"overall": session.total_score},
+        "score_table": _score_table(skill_totals, session.total_score),
         "section_links": _section_links(sections),
         "evaluation_summary": _evaluation_summary(responses),
         "sections": sections,

@@ -106,6 +106,26 @@ class RepeatSentenceWordCountTests(SimpleTestCase):
             content_score(self.SENTENCE, "That criticism will come", model_score=1.0)[0], 1.0,
         )
 
+    def test_three_words_in_order_earn_at_least_one(self):
+        score, result = content_score(
+            self.SENTENCE, "Criticism later report.", model_score=0.0,
+        )
+        self.assertEqual(score, 1.0)
+        self.assertEqual(result["score_guardrails"][-1]["evidence"]["matched_words"], 3)
+        # A long sentence, where three words would otherwise be capped at zero.
+        self.assertEqual(
+            content_score(
+                "The number of students visiting the library has risen since the new building opened",
+                "Something about students and the library building", model_score=0.0,
+            )[0],
+            1.0,
+        )
+
+    def test_two_words_in_order_or_a_different_sentence_stay_at_zero(self):
+        for answer in ("Criticism report.", "The library closes early on Sundays.", "um uh um"):
+            with self.subTest(answer=answer):
+                self.assertEqual(content_score(self.SENTENCE, answer, model_score=0.0)[0], 0.0)
+
     def test_words_in_the_wrong_order_do_not_reach_the_minimum(self):
         self.assertEqual(
             content_score(self.SENTENCE, "card report your in later come will", model_score=0.0)[0],

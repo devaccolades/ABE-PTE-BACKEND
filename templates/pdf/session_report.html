@@ -244,6 +244,23 @@
             vertical-align: top;
         }
 
+        .score-table {
+            margin: 0 0 20px;
+            font-size: 11px;
+            break-inside: avoid;
+        }
+
+        .score-table .score-total td {
+            background: #f1f5f9;
+            font-weight: bold;
+        }
+
+        .score-table .score-note {
+            color: #555;
+            font-size: 9px;
+            margin-top: 4px;
+        }
+
         .status-correct {
             color: #18753c;
             font-weight: bold;
@@ -297,6 +314,43 @@
             </a>
         </div>
     </div>
+
+    {% if score_table %}
+    <div class="score-table">
+        <strong>How the overall score is worked out</strong>
+        <table class="answer-review">
+            <thead>
+                <tr>
+                    <th>Skill</th>
+                    <th>Marks earned</th>
+                    <th>Marks available</th>
+                    <th>Score out of 90</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for row in score_table.rows %}
+                <tr>
+                    <td>{{ row.label }}</td>
+                    <td>{{ row.awarded|floatformat:2 }}</td>
+                    <td>{{ row.maximum|floatformat:2 }}</td>
+                    <td>{{ row.scaled|floatformat:2 }}</td>
+                </tr>
+                {% endfor %}
+                <tr class="score-total">
+                    <td>Total</td>
+                    <td>{{ score_table.total.awarded|floatformat:2 }}</td>
+                    <td>{{ score_table.total.maximum|floatformat:2 }}</td>
+                    <td>{{ score_table.total.scaled|floatformat:2 }}</td>
+                </tr>
+            </tbody>
+        </table>
+        <div class="score-note">
+            Overall score = total marks earned ÷ total marks available × 90:
+            {{ score_table.total.awarded|floatformat:2 }} ÷ {{ score_table.total.maximum|floatformat:2 }} × 90 = {{ score_table.total.scaled|floatformat:2 }}.
+            It is not the average of the skill scores, because some skills carry more marks than others.
+        </div>
+    </div>
+    {% endif %}
 
     {% if not evaluation_summary.is_complete %}
     <div class="evaluation-warning">
@@ -428,13 +482,12 @@
                 {% endif %}
 
                 <!-- SKILL SCORES -->
+                {% if r.skill_marks %}
                 <div style="font-size:10px; margin-top:4px;">
-                    <strong>Skill Scores:</strong>
-                    Speaking: {{ r.skill_scores.speaking|floatformat:2 }} |
-                    Writing: {{ r.skill_scores.writing|floatformat:2 }} |
-                    Reading: {{ r.skill_scores.reading|floatformat:2 }} |
-                    Listening: {{ r.skill_scores.listening|floatformat:2 }}
+                    <strong>Marks by skill:</strong>
+                    {% for skill in r.skill_marks %}{{ skill.label }} {{ skill.awarded|floatformat:2 }} / {{ skill.maximum|floatformat:2 }}{% if not forloop.last %} | {% endif %}{% endfor %}
                 </div>
+                {% endif %}
 
                 <!-- TRAIT SCORES -->
                 {% if r.scores %}

@@ -1,6 +1,8 @@
 from copy import deepcopy
 import re
 
+from examinor.services.text_normalization import straighten_apostrophes
+
 
 LANGUAGE_ERROR_TYPES = ("grammar", "spelling")
 
@@ -126,7 +128,7 @@ def validate_and_normalize_language_feedback(evaluation_result, answer_text, *, 
     seen = set()
     for index, item in enumerate(raw_errors, start=1):
         problem = None
-        error_type = error_text = ""
+        error_type = error_text = suggestion = ""
         if not isinstance(item, dict):
             problem = f"Language error {index} must be an object."
         else:
@@ -138,12 +140,20 @@ def validate_and_normalize_language_feedback(evaluation_result, answer_text, *, 
                 problem = f"Language error {index} has unsupported type {error_type!r}."
             elif not error_text:
                 problem = f"Language error {index} is not an exact substring of the candidate response."
+            else:
+                suggestion = str(item.get("suggestion") or "").strip()
+                if suggestion and _comparable_words(error_text) == _comparable_words(suggestion):
+                    problem = (
+                        f"Language error {index} has a suggestion that does not change the text. "
+                        "Correct it or remove the error."
+                    )
         if problem:
             if strict:
                 return False, None, problem
             issues.append(problem)
             continue
 
+        error_text, suggestion = _changed_words(error_text, suggestion, answer_text)
         key = (error_type, error_text)
         if key in seen:
             continue
@@ -152,7 +162,7 @@ def validate_and_normalize_language_feedback(evaluation_result, answer_text, *, 
             **item,
             "type": error_type,
             "text": error_text,
-            "suggestion": str(item.get("suggestion") or "").strip(),
+            "suggestion": suggestion,
             "explanation": str(item.get("explanation") or "").strip(),
         })
 
@@ -212,6 +222,59 @@ def _add_terminal_punctuation_error(answer_text, errors):
             "explanation": "The final sentence is missing terminal punctuation.",
         },
     ]
+
+
+def _comparable_words(text):
+    return straighten_apostrophes(text).split()
+
+
+def _changed_words(text, suggestion, answer_text):
+    """Narrow a correction to the words it changes.
+
+    The text stays an exact part of the answer. Enough unchanged words are kept
+    that it does not also match a correct use of the same word elsewhere, and an
+    added or removed word keeps a neighbour so both sides have something to show.
+    """
+    before = list(re.finditer(r"\S+", text))
+    after = list(re.finditer(r"\S+", suggestion))
+    if not before or not after:
+        return text, suggestion
+
+    shortest = min(len(before), len(after))
+    prefix = 0
+    while prefix < shortest and before[prefix].group() == after[prefix].group():
+        prefix += 1
+    suffix = 0
+    while (
+        suffix < shortest - prefix
+        and before[-1 - suffix].group() == after[-1 - suffix].group()
+    ):
+        suffix += 1
+
+    def narrowed():
+        return tuple(
+            source[words[prefix].start():words[len(words) - 1 - suffix].end()]
+            for source, words in ((text, before), (suggestion, after))
+        )
+
+    if prefix + suffix == shortest:
+        if prefix:
+            prefix -= 1
+        else:
+            suffix -= 1
+    allowed = _occurrences(text, answer_text)
+    while (prefix or suffix) and _occurrences(narrowed()[0], answer_text) > allowed:
+        if prefix:
+            prefix -= 1
+        else:
+            suffix -= 1
+    return narrowed()
+
+
+def _occurrences(text, answer_text):
+    start = r"(?<!\w)" if re.match(r"\w", text) else ""
+    end = r"(?!\w)" if re.search(r"\w$", text) else ""
+    return len(re.findall(f"{start}{re.escape(text)}{end}", answer_text))
 
 
 def _exact_error_text(error_text, answer_text):

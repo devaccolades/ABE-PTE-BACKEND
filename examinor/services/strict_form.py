@@ -21,6 +21,12 @@ CAPITALS_SHARE = 0.9
 BULLET_RE = re.compile(r"^\s*(?:[-*•·‣▪●◦–]|\d{1,2}[.)])\s+")
 
 
+def count_words(answer):
+    """Words as the company word limits count them."""
+    text = unicodedata.normalize("NFKC", str(answer or "")).strip()
+    return sum(any(character.isalnum() for character in token) for token in text.split())
+
+
 def inspect_strict_form(answer, task_type, evaluation=None):
     enabled = getattr(settings, "STRICT_FORM_POLICY_ENABLED", True)
     applicable = enabled and task_type in WORD_LIMITS
@@ -35,7 +41,7 @@ def inspect_strict_form(answer, task_type, evaluation=None):
     if not applicable:
         return result
     text = unicodedata.normalize("NFKC", str(answer or "")).strip()
-    count = sum(any(character.isalnum() for character in token) for token in text.split())
+    count = count_words(text)
     minimum, maximum = WORD_LIMITS[task_type]
     violations = []
     if not minimum <= count <= maximum:

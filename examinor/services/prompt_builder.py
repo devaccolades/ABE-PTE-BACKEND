@@ -5,7 +5,7 @@ from examinor.services.template_content import template_assessment_instructions
 from examinor.services.strict_form import strict_form_instructions
 
 
-PROMPT_VERSION = "pte-evaluation-prompt-v9"
+PROMPT_VERSION = "pte-evaluation-prompt-v10"
 MAX_CANDIDATE_RESPONSE_CHARS = 12000
 MAX_REFERENCE_MATERIAL_CHARS = 12000
 
@@ -192,6 +192,9 @@ def build_prompt(task_type: str, question_text: str, evaluation_payload: dict, r
   such as "; moreover," or "; however,". Do not report it as an error or lower the
   grammar score for it. An incorrectly used semicolon is still a grammar error.
 - Do not report informal but correctly spelled words as spelling errors.
+- British and American spellings are both correct (for example "socialise" and
+  "socialize", "colour" and "color", "centre" and "center"). Do not report either
+  as a spelling error.
 - Treat an unambiguous mistyped word as a spelling error even when the mistype is
   itself a valid English word. For example, "taking about" -> "talking about" is
   spelling, not grammar, because the intended word differs by a typing error.

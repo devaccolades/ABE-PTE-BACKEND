@@ -429,6 +429,12 @@
                 </div>
                 {% endif %}
 
+                {% if r.word_count %}
+                <div style="font-size:10px; margin-top:4px;{% if r.word_count.count < r.word_count.minimum or r.word_count.count > r.word_count.maximum %} color:#9b3a24;{% endif %}">
+                    <strong>Word count:</strong> {{ r.word_count.count }} (allowed {{ r.word_count.minimum }}–{{ r.word_count.maximum }})
+                </div>
+                {% endif %}
+
                 <!-- CORRECT ANSWER (answer key, for trainers) -->
                 {% if r.correct_answer.lines %}
                 <div class="correct-answer">
@@ -490,10 +496,16 @@
                 {% endif %}
 
                 <!-- TRAIT SCORES -->
+                {% for override in r.score_overrides %}
+                <div style="margin-top:4px; font-size:10px; color:#7a4f00;">
+                    <strong>Marked zero:</strong> {{ override.reason }}{% if override.original %} Marks before this check: {{ override.original }}.{% endif %}
+                </div>
+                {% endfor %}
+
                 {% if r.scores %}
                 <div style="margin-top:4px; font-size:10px;">
                     <strong>Breakdown:</strong><br>
-                    {% if r.score_gate.applied %}
+                    {% if r.score_gate.applied and not r.score_overrides %}
                     <span style="color:#7a4f00;">
                         No trait points were awarded because
                         {{ r.score_gate.triggered_by|join:", "|title }} scored zero.

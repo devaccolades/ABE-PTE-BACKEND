@@ -286,6 +286,73 @@ class ResultPdfScoreTableTests(TestCase):
         )
 
 
+class ResultPdfTrainerFeedbackTests(TestCase):
+    def setUp(self):
+        self.mock_test = MockTest.objects.create(title="Feedback exam")
+        writing = Section.objects.create(name="Writing")
+        mts = MockTestSection.objects.create(mock_test=self.mock_test, section=writing, order=1)
+        self.swt = Question.objects.create(
+            mock_test_section=mts, name="SWT-1", text="Summarise.", writing_score_max=7,
+            subsection=SubSection.objects.create(section=writing, name="summarize_written_text", order=1),
+        )
+        self.wfd = Question.objects.create(
+            mock_test_section=mts, name="WFD-1", text="Type it.", writing_score_max=7,
+            subsection=SubSection.objects.create(
+                section=writing, name="write_from_dictation", order=2, evaluation_type="rule",
+            ),
+        )
+        self.session = UserMockTestSession.objects.create(
+            name="Candidate", session_id="feedback-pdf-session", mock_test=self.mock_test,
+        )
+
+    def _entry(self, question, answer, evaluation_result):
+        UserResponse.objects.create(
+            user_session=self.session, question=question, mock_test=self.mock_test, answer_data=answer,
+            evaluated=True, evaluation_status="completed", evaluation_result=evaluation_result,
+        )
+        context = build_session_pdf_context(self.session)
+        entry = next(
+            r for s in context["sections"] for sub in s["subsections"] for r in sub["responses"]
+            if r["question"] == question.text
+        )
+        return entry, " ".join(render_to_string("pdf/session_report.html", context).split())
+
+    def test_writing_answers_show_their_word_count_and_limit(self):
+        entry, html = self._entry(self.swt, "Cities grow quickly; moreover, they need new parks.", {})
+
+        self.assertEqual(entry["word_count"], {"count": 8, "minimum": 5, "maximum": 75})
+        self.assertIn("<strong>Word count:</strong> 8 (allowed 5–75)", html)
+        dictation, _ = self._entry(self.wfd, "Students gather.", {})
+        self.assertIsNone(dictation["word_count"])
+
+    def test_a_forced_zero_shows_its_reason_and_the_marks_it_replaced(self):
+        entry, html = self._entry(self.swt, "An answer.", {"ok": True, "evaluation": {
+            "scores": {"content": {"score": 0.0, "max": 2.0}, "form": {"score": 0.0, "max": 1.0}},
+        }, "score_overrides": [{
+            "code": "repetitive_template_answer", "applied": True,
+            "reason": "Large portion of answer consists of repeated descriptive patterns.",
+            "original_scores": {"content": {"score": 2.0, "max": 2.0}, "form": {"score": 1.0, "max": 1.0}},
+        }]})
+
+        self.assertEqual(entry["score_overrides"], [{
+            "reason": "Large portion of answer consists of repeated descriptive patterns.",
+            "original": "Content 2 / 2, Form 1 / 1",
+        }])
+        self.assertIn(
+            "<strong>Marked zero:</strong> Large portion of answer consists of repeated descriptive patterns. "
+            "Marks before this check: Content 2 / 2, Form 1 / 1.", html,
+        )
+
+    def test_long_decimal_marks_are_rounded(self):
+        entry, html = self._entry(self.wfd, "Students gather.", {"ok": True, "evaluation": {
+            "scores": {"listening_and_writing": {"score": 0.7272727272727273, "max": 1.0}},
+        }})
+
+        self.assertEqual(entry["scores"][0]["score"], 0.73)
+        self.assertIn("Listening And Writing: 0.73 / 1.0", html)
+        self.assertNotIn("0.7272", html)
+
+
 class CandidateNameInAdminTests(TestCase):
     def test_user_responses_list_shows_the_candidate_instead_of_an_object_number(self):
         mock_test = MockTest.objects.create(title="Names exam")

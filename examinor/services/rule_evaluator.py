@@ -10,7 +10,7 @@ from examinor.services.highlight_incorrect_words import (
     HighlightIncorrectWordsError,
     assess_highlighted_words,
 )
-from examinor.services.text_normalization import straighten_apostrophes
+from examinor.services.text_normalization import spelling_key, straighten_apostrophes
 
 # -------------------------------------------------
 # RULE QUESTION CONFIG (SOURCE OF TRUTH)
@@ -224,7 +224,10 @@ BLANK_RE = re.compile(r"----|_{2,}")
 
 
 def _word_tokens(value):
-    return [token.lower() for token in WORD_RE.findall(straighten_apostrophes(value))]
+    return [
+        spelling_key(token.lower())
+        for token in WORD_RE.findall(straighten_apostrophes(value))
+    ]
 
 
 def _normalized_text(value):

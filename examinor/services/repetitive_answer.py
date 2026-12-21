@@ -28,14 +28,20 @@ DEFAULT_CONFIG = {
     "dominant_exact_ratio_threshold": 0.50,
     "lexical_diversity_floor": 0.55,
     "maximum_sentences": 80,
+    # A spoken description repeats the labels it describes ("the market share of
+    # pet food ... of pet toys"), so repeated phrases alone do not zero it. It is
+    # zeroed when most of it is the same words or its sentences copy one structure.
+    "phrase_repetition_can_zero": True,
 }
 
 PROFILE_OVERRIDES = {
     "brief_spoken": {
         "minimum_words": 25,
+        "phrase_repetition_can_zero": False,
     },
     "spoken_summary": {
         "minimum_words": 30,
+        "phrase_repetition_can_zero": False,
     },
     "written_summary": {
         "minimum_words": 25,
@@ -145,13 +151,19 @@ def detect_repetitive_answer(
         exact_ratio >= settings["dominant_exact_ratio_threshold"]
         and exact["maximum_count"] >= settings["minimum_repeat_count"]
     )
+    composite = (
+        repetition_ratio >= settings["hard_ratio_threshold"]
+        and repetition_score >= settings["hard_score_threshold"]
+        and strong_signals >= 2
+    )
+    copied_structure = structural_ratio >= 0.25
+    phrases_only = (
+        composite
+        and not copied_structure
+        and not settings["phrase_repetition_can_zero"]
+    )
     is_repetitive = long_enough and (
-        dominant_exact
-        or (
-            repetition_ratio >= settings["hard_ratio_threshold"]
-            and repetition_score >= settings["hard_score_threshold"]
-            and strong_signals >= 2
-        )
+        dominant_exact or (composite and not phrases_only)
     )
     is_moderate = not is_repetitive and (
         repetition_ratio >= settings["moderate_ratio_threshold"]
@@ -163,6 +175,12 @@ def detect_repetitive_answer(
         reason = (
             "Large portion of answer consists of repeated descriptive "
             "patterns or template-like sentence structures."
+        )
+    elif long_enough and phrases_only:
+        status = "moderate"
+        reason = (
+            "Repeated phrases were detected, but a spoken answer is not zeroed for "
+            "repeated phrases alone."
         )
     elif is_moderate:
         status = "moderate"
@@ -534,5 +552,6 @@ def _thresholds(settings):
         "hard_repetition_ratio": settings["hard_ratio_threshold"],
         "hard_repetition_score": settings["hard_score_threshold"],
         "dominant_exact_ratio": settings["dominant_exact_ratio_threshold"],
+        "phrase_repetition_can_zero": settings["phrase_repetition_can_zero"],
         "minimum_strong_signals": 2,
     }

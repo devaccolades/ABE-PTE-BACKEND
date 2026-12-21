@@ -64,13 +64,17 @@ class RepetitiveAnswerDetectorTests(TestCase):
             ]
         )
 
-        result = detect_repetitive_answer(text, "describe_image")
+        result = detect_repetitive_answer(text, "summarize_written_text")
 
         self.assertTrue(result["is_repetitive"])
         self.assertIn(
             "there is a",
             [item["phrase"] for item in result["repeated_phrases"]],
         )
+        # Spoken, repeated phrases alone are reported but leave the AI's marks.
+        spoken = detect_repetitive_answer(text, "describe_image")
+        self.assertFalse(spoken["is_repetitive"])
+        self.assertEqual(spoken["status"], "moderate")
 
     def test_repeated_sentence_openings_are_detected(self):
         text = " ".join(

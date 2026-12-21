@@ -99,6 +99,10 @@ correct.
 
 ### Result PDF score table
 
+Writing tasks with a word limit show the answer's word count and the limit,
+counted as the strict Form policy counts them. An answer forced to zero by an
+integrity rule shows the rule's reason and the marks it replaced.
+
 The session PDF lists marks earned, marks available and the score out of 90 for
 each skill, and the total. The overall score is total earned / total available x
 90, not the average of the skill scores. The table is left out for older sessions
@@ -127,6 +131,12 @@ correct word differently ("4" for "four"). Raises are stored with the reason
 
 Curly and straight apostrophes are the same character when answers are compared
 with a key (Read Aloud, Repeat Sentence, Write from Dictation, typed blanks).
+
+British and American spellings count as the same word in those comparisons
+(`spelling_key`): -ise/-ize and -isation/-ization, -our/-or, -re/-er, doubled or
+single l (travelled, enrol) and a fixed list such as programme, defence and grey.
+Words whose -ise is the only spelling (advise, exercise, surprise) and "prise"
+are left alone. Prompt v10 tells the writing evaluator that both are correct.
 
 ## Gate Policy
 
@@ -168,6 +178,13 @@ cause a zero. Short answers cannot receive a repetition-based zero. Moderate
 evidence is stored for review without changing the score. A hard-zero decision
 requires the configured minimum length plus either dominant exact repetition or
 multiple strong repetition signals.
+
+Spoken answers (Describe Image, Respond to a Situation, Retell Lecture,
+Summarise Group Discussion) are not zeroed for repeated phrases alone, because
+describing a chart repeats its labels ("the market share of pet food ... of pet
+toys"). They are still zeroed when most of the answer is the same words or its
+sentences copy one structure; repeated phrases alone are recorded as `moderate`.
+Written answers keep the full rule.
 
 Evidence is stored at `evaluation_result.integrity_checks.repetition`. When the
 hard threshold is crossed, every criterion award and the weighted score become

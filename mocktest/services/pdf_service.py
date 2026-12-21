@@ -8,6 +8,7 @@ from reportlab.platypus import (
 from reportlab.lib import colors
 from reportlab.lib.styles import getSampleStyleSheet
 
+from examinor.services.strict_form import WORD_LIMITS, count_words
 from mocktest.services.correct_answers import correct_answer_for
 from mocktest.services.evaluation_input import question_requires_audio
 from mocktest.services.session_finalization import (
@@ -321,6 +322,46 @@ def _score_gate(evaluation_result):
     }
 
 
+def _word_count(task_type, answer):
+    if task_type not in WORD_LIMITS:
+        return None
+    minimum, maximum = WORD_LIMITS[task_type]
+    return {"count": count_words(answer), "minimum": minimum, "maximum": maximum}
+
+
+def _number(value):
+    try:
+        return f"{float(value):g}"
+    except (TypeError, ValueError):
+        return str(value)
+
+
+def _score_overrides(evaluation_result):
+    """Why an answer was forced to zero, and the marks it would otherwise have had."""
+    if not isinstance(evaluation_result, dict):
+        return []
+    items = []
+    for override in evaluation_result.get("score_overrides") or []:
+        if not isinstance(override, dict) or not override.get("applied"):
+            continue
+        original = override.get("original_scores")
+        original = original if isinstance(original, dict) else {}
+        items.append({
+            "reason": str(override.get("reason") or "A scoring rule set this answer to zero."),
+            "original": ", ".join(
+                f"{str(key).replace('_', ' ').title()} {_number(value.get('score'))} / "
+                f"{_number(value.get('max', value.get('maximum')))}"
+                for key, value in original.items()
+                if isinstance(value, dict)
+            ),
+        })
+    return items
+
+
+def _rounded(value):
+    return round(value, 2) if isinstance(value, float) else value
+
+
 def _score_items(scores, evaluation_result=None):
     if not isinstance(scores, dict):
         return []
@@ -334,8 +375,8 @@ def _score_items(scores, evaluation_result=None):
             maximum = value.get("max", value.get("maximum"))
         items.append({
             "label": str(key).replace("_", " ").title(),
-            "score": 0 if gate["applied"] else score,
-            "assessed_score": score,
+            "score": 0 if gate["applied"] else _rounded(score),
+            "assessed_score": _rounded(score),
             "maximum": maximum,
             "gated": gate["applied"],
         })
@@ -576,6 +617,8 @@ def _build_finalized_session_pdf_context(session, result):
             "skill_marks": _skill_marks(skill_scores, skill_maxima),
             "scores": _score_items(scores, evaluation_result),
             "score_gate": _score_gate(evaluation_result),
+            "score_overrides": _score_overrides(evaluation_result),
+            "word_count": _word_count(subsection_name, answer),
             "feedback": _feedback_items(feedback),
             "feedback_details": _feedback_details(feedback),
             "answer_explanation": (
@@ -785,6 +828,8 @@ def build_session_pdf_context(session):
             ),
             "scores": _score_items(scores, eval_data),
             "score_gate": _score_gate(eval_data),
+            "score_overrides": _score_overrides(eval_data),
+            "word_count": _word_count(subsection_obj.name if subsection_obj else "", answer),
             "feedback": _feedback_items(feedback),
             "feedback_details": _feedback_details(feedback),
             "answer_explanation": (

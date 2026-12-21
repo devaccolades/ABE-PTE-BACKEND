@@ -5,7 +5,7 @@ from difflib import SequenceMatcher
 from html import unescape
 
 from examinor.services.prompt_builder import evaluation_answer_text
-from examinor.services.text_normalization import straighten_apostrophes
+from examinor.services.text_normalization import spelling_key, straighten_apostrophes
 from mocktest.services.audio_analysis import FILLERS
 
 
@@ -258,7 +258,7 @@ def _transcript_text(transcript_data):
 
 def _tokens(value):
     text = straighten_apostrophes(unescape(HTML_TAG_RE.sub(" ", str(value or ""))))
-    return [token.casefold() for token in WORD_RE.findall(text)]
+    return [spelling_key(token.casefold()) for token in WORD_RE.findall(text)]
 
 
 def _score_maximum(payload):

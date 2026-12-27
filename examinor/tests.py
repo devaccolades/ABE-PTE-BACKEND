@@ -832,6 +832,62 @@ class RuleEvaluatorTests(TestCase):
             "3 of 4 answer(s) were correct.",
         )
 
+    def _listening_blanks_result(self, answer):
+        subsection = SubSection.objects.create(
+            section=self.section,
+            name="l_fill_in_blanks",
+            evaluation_type="rule",
+            rubric={"listening_and_writing": {"max": 4}},
+        )
+        question = Question.objects.create(
+            subsection=subsection,
+            text="A ____ B ____ C ____ D ____",
+        )
+        for position, correct in enumerate(("alpha", "beta", "gamma", "delta"), start=1):
+            SubQuestion.objects.create(
+                question=question,
+                blank_number=position,
+                correct_answer=correct,
+            )
+
+        class Answer:
+            answer_data = answer
+
+        return run_rule_evaluation(
+            user_answer=Answer(),
+            question=question,
+            subsection=subsection,
+        )["evaluation"]
+
+    def test_empty_listening_blank_does_not_shift_later_answers(self):
+        cases = (
+            ("|beta|gamma|delta", 3.0),
+            ("alpha||gamma|delta", 3.0),
+            ("alpha|beta|gamma|", 3.0),
+            ("|||delta", 1.0),
+            ("|||", 0.0),
+        )
+        for answer, expected in cases:
+            with self.subTest(answer=answer):
+                evaluation = self._listening_blanks_result(answer)
+                self.assertEqual(
+                    evaluation["scores"]["listening_and_writing"]["score"],
+                    expected,
+                )
+
+    def test_comma_inside_a_listening_blank_does_not_shift_later_answers(self):
+        evaluation = self._listening_blanks_result("alp,ha|beta|gamma|delta")
+
+        self.assertEqual(evaluation["scores"]["listening_and_writing"]["score"], 3.0)
+
+    def test_empty_listening_blank_is_reported_as_no_answer(self):
+        details = self._listening_blanks_result("|beta|gamma|delta")["feedback"]["details"]
+
+        self.assertEqual(
+            [detail["selected"] for detail in details],
+            ["No answer", "beta", "gamma", "delta"],
+        )
+
     def test_rejects_listening_blank_key_with_wrong_number_of_answers(self):
         subsection = SubSection.objects.create(
             section=self.section,

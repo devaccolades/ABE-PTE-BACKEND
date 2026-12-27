@@ -219,6 +219,18 @@ def _split_text_answer(answer_data):
     return [part.strip().lower() for part in parts if part.strip()]
 
 
+def _split_submitted_blanks(answer_data):
+    """Return the candidate's blanks by position, keeping empty ones in place.
+
+    The exam UI joins the blanks with "|", so dropping an empty blank would mark
+    every later answer against the wrong one.
+    """
+    answer = _unwrap_answer(answer_data)
+    if isinstance(answer, str) and "|" in answer:
+        return [part.strip().lower() for part in answer.split("|")]
+    return _split_text_answer(answer_data)
+
+
 WORD_RE = re.compile(r"[^\W_]+(?:['’][^\W_]+)*", re.UNICODE)
 BLANK_RE = re.compile(r"----|_{2,}")
 
@@ -477,7 +489,7 @@ def _reorder_paragraphs_ratio(question, answer_data):
 
 
 def _text_match_ratio(question, answer_data):
-    answers = _split_text_answer(answer_data)
+    answers = _split_submitted_blanks(answer_data)
     correct_answers = _configured_text_answers(question)
     blank_count = listening_fill_blank_count(question.text)
 
@@ -660,11 +672,11 @@ def _reorder_feedback(question, answer_data, ratio):
 
 
 def _text_match_feedback(question, answer_data, ratio):
-    selected = _split_text_answer(answer_data)
+    selected = _split_submitted_blanks(answer_data)
     correct = _configured_text_answers(question)
     details = []
     for index, expected in enumerate(correct, start=1):
-        actual = selected[index - 1] if index <= len(selected) else "No answer"
+        actual = (selected[index - 1] if index <= len(selected) else "") or "No answer"
         details.append({
             "label": f"Answer {index}",
             "status": "correct" if _normalized_text(actual) == _normalized_text(expected) else "incorrect",

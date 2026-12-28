@@ -51,6 +51,7 @@ from .services.session_finalization import (
     resolve_section_timer_expiry,
     session_question_ids,
 )
+from .services.evaluation_jobs import newest_job
 from .services.single_practice import build_single_practice_status
 from .services.answer_integrity import inspect_answer_integrity
 from .services.answer_integrity import SUPPORTED_ANSWER_TYPES
@@ -478,6 +479,10 @@ class SingleResponseStatusAPIView(APIView):
                 event_id=tracking_id,
                 job__response_type="single",
             )
+            # Sending a recording again after transcription starts a new job.
+            # Read the job first: marking saves the answer before it closes the job,
+            # so "completed" always comes with the score.
+            job = newest_job("single", event.job.response_id)
             response = SingleResponse.objects.select_related(
                 "question__subsection",
                 "question__mock_test_section__mock_test",
@@ -485,7 +490,7 @@ class SingleResponseStatusAPIView(APIView):
         except (EvaluationOutbox.DoesNotExist, SingleResponse.DoesNotExist):
             raise NotFound("Single-question evaluation not found")
 
-        return Response(build_single_practice_status(response, event.job))
+        return Response(build_single_practice_status(response, job))
 
 ###starts here
 

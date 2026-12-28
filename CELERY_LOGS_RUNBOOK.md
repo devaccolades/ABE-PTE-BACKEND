@@ -127,6 +127,9 @@ Both work 20 minutes after the message was sent, even while the queue is busy. I
 message was not lost, the answer is still marked once, but a recording may be transcribed
 twice.
 
+A retry can be lost in the same way. The answer then stays `failed` while its job says
+`waiting_retry`. The same check sends it again, 20 minutes after the last try ended.
+
 An answer that already has a mark is never sent again automatically. If staff requeue such
 an answer and Redis loses the message, its session stays unfinished until staff press
 `Requeue` or `Retry` again. The count below does not include these answers.
@@ -136,6 +139,23 @@ To count the answers that look lost, without sending anything:
 ```bash
 python manage.py shell -c "from mocktest.models import *; from mocktest.services.evaluation_jobs import sent_but_never_started as lost; print(lost(UserResponse).count(), lost(SingleResponse).count())"
 ```
+
+## Common failure: a worker crashes while marking
+
+The Celery log shows `WorkerLostError`. No action is needed for one crash. The answer stays
+`transcribing` or `evaluating`, and is tried again when the crashed try can no longer be
+running. That is 6 minutes after it started (`EVALUATION_JOB_LEASE_SECONDS`). If the whole
+worker went down, the five-minute check finds the answer after 20 minutes.
+
+An answer that stops the worker 3 times in a row is marked as failed:
+
+```text
+Marking stopped unexpectedly 3 times in a row.
+```
+
+It is not tried again until staff requeue it, even if Redis still returns an old message
+for it. Look for the cause first, for example low memory or a very long recording. Then
+use `Requeue` in Django admin, which allows 3 more tries.
 
 ## Check runtime health
 

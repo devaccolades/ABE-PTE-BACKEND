@@ -63,11 +63,14 @@ def _public_status(response, job):
         response.evaluation_status == "pending" and response.evaluation_stage == WAITING_STAGE
     ):
         return "retrying"
+    if response.evaluation_status == "failed" and job.status != "processing":
+        # Nothing is coming. While a try starts, the last failure is still saved.
+        return "failed"
     if job.status in ACTIVE_JOB_STATUSES:
         if response.evaluation_status in {"transcribing", "evaluating"}:
             return response.evaluation_status
         return "pending"
-    return "failed" if response.evaluation_status == "failed" else "pending"
+    return "pending"
 
 
 def _stage_for_job(job):

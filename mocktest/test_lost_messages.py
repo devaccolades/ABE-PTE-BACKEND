@@ -176,6 +176,37 @@ class LostMessageTests(WaitingTestCase):
         self.assertEqual(recover_stale_evaluations()["resent"], 0)
         self.send.assert_not_called()
 
+    def waiting_to_retry(self, minutes_ago, result, **options):
+        response, job = self.sent(self.essay, minutes_ago=90, **options)
+        response.evaluation_status, response.evaluation_result = "failed", result
+        response.save()
+        EvaluationJob.objects.filter(pk=job.pk).update(
+            status="waiting_retry", updated_at=timezone.now() - timedelta(minutes=minutes_ago),
+        )
+        return response
+
+    def test_lost_retry_is_sent_again(self):
+        retry = {"ok": False, "retryable": True}
+        for practice in (False, True):
+            with self.subTest(practice=practice):
+                response = self.waiting_to_retry(21, retry, practice=practice)
+                self.send.reset_mock()
+                recover_stale_evaluations()
+                self.assertEqual(self.answers_sent(), [response])
+                response.refresh_from_db()
+                self.assertEqual(response.evaluation_status, "pending")
+
+    def test_recent_retry_is_left_alone(self):
+        self.waiting_to_retry(19, {"ok": False, "retryable": True})
+        recover_stale_evaluations()
+        self.send.assert_not_called()
+
+    def test_old_answers_whose_retries_ran_out_are_left_alone(self):
+        # Earlier versions left these as "waiting to retry" too, without this flag.
+        self.waiting_to_retry(9000, {"ok": False, "error": "connection reset"})
+        recover_stale_evaluations()
+        self.send.assert_not_called()
+
     def test_answer_that_already_has_a_mark_waits_for_staff(self):
         response, _ = self.sent(self.essay)
         UserResponse.objects.filter(pk=response.pk).update(evaluated=True)

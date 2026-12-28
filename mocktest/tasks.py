@@ -3,8 +3,9 @@ import uuid
 import subprocess
 import logging
 from celery import shared_task
-from celery.exceptions import Ignore, Retry
+from celery.exceptions import Ignore, Reject, Retry
 from billiard.exceptions import SoftTimeLimitExceeded
+from kombu.exceptions import OperationalError
 
 from examinor.services.rule_evaluator import run_rule_evaluation, uses_rule_evaluation
 from .models import *
@@ -12,6 +13,9 @@ from django.core.exceptions import ObjectDoesNotExist
 from django.conf import settings
 from django.db import DatabaseError
 from django.utils import timezone
+from mocktest.services.evaluation_jobs import (
+    MAX_UNFINISHED_TRIES, STOPPED_CODE, seconds_until_free,
+)
 from mocktest.services.evaluation_input import (
     NO_SPEECH_ANSWER_STATUS,
     question_requires_audio,
@@ -59,16 +63,16 @@ class EvaluationTaskFailed(RuntimeError):
 
 
 def save_evaluation_failure(response, stage, error, extra=None):
+    """Save a failed try. Pass retryable=True in extra only when the task will run again."""
     result = {
         "ok": False,
         "stage": stage,
         "error": str(error),
+        "retryable": False,
     }
     if extra:
         result.update(extra)
-    retryable = result.get("retryable")
-    if retryable is None:
-        retryable = is_transient_error(error)
+    retryable = result["retryable"]
     response.evaluation_result = result
     response.evaluation_status = "failed"
     response.evaluation_stage = stage
@@ -104,7 +108,7 @@ def mark_evaluation_attempt(response, status, stage, task_id=""):
     from mocktest.services.evaluation_jobs import start_evaluation_attempt
 
     claim_status = start_evaluation_attempt(response, stage, task_id=task_id)
-    if claim_status in {"busy", "completed"}:
+    if claim_status in {"busy", "completed", "stopped"}:
         return claim_status
     response.evaluation_status = status
     response.evaluation_stage = stage
@@ -155,6 +159,44 @@ def is_transient_evaluation_error(evaluation_result):
     return any(term in error for term in transient_terms)
 
 
+def claim_answer(task, response, status, stage):
+    """Start a try. Returns False when the answer is already marked.
+
+    Ends the task when another try holds the answer, or when the answer keeps
+    stopping the worker.
+    """
+    claim_status = mark_evaluation_attempt(response, status, stage, task_id=task.request.id or "")
+    if claim_status == "busy":
+        run_again_when_free(task, response)
+    if claim_status == "stopped":
+        error = f"Marking stopped unexpectedly {MAX_UNFINISHED_TRIES} times in a row."
+        save_evaluation_failure(response, stage, error, {"code": STOPPED_CODE})
+        raise EvaluationTaskFailed(error)
+    return claim_status != "completed"
+
+
+def run_again_when_free(task, response):
+    """Look at the answer again when the try that holds it must be over.
+
+    After a crash, Celery returns the message at once but the crashed try still holds
+    the answer. Another worker may also really be marking it, so it is not taken over.
+    """
+    # task.retry() would use up one of the answer's real retries.
+    message = task.signature_from_request(
+        countdown=seconds_until_free(response) + 1, retries=task.request.retries,
+    )
+    try:
+        message.apply_async()
+    except OperationalError as exc:
+        # The five-minute recovery check finds the answer later.
+        logger.warning("Could not queue %s id=%s to run again: %s", type(response).__name__, response.pk, exc)
+    raise Ignore()
+
+
+def has_retries_left(task):
+    return task.request.retries < task.max_retries
+
+
 def evaluation_retry_allowed(evaluation_result, current_retries):
     if not is_transient_evaluation_error(evaluation_result):
         return False
@@ -164,10 +206,6 @@ def evaluation_retry_allowed(evaluation_result, current_retries):
     ):
         return current_retries < 1
     return True
-
-
-def is_transient_error(error):
-    return is_transient_evaluation_error({"error": str(error)})
 
 
 def validation_rubric_for_subsection(subsection):
@@ -433,16 +471,8 @@ def transcribe_task(self,user_response_id,):
         .select_related("question__subsection")
         .get(id=user_response_id)
     )
-    claim_status = mark_evaluation_attempt(
-        user_response,
-        "transcribing",
-        "transcription",
-        task_id=self.request.id or "",
-    )
-    if claim_status == "completed":
+    if not claim_answer(self, user_response, "transcribing", "transcription"):
         return user_response_id
-    if claim_status == "busy":
-        raise self.retry(exc=RuntimeError("Evaluation job lease is active"), countdown=15)
 
     if not user_response.answer_audio:
         error = save_missing_audio_failure(user_response)
@@ -487,7 +517,9 @@ def transcribe_task(self,user_response_id,):
         })
         raise EvaluationTaskFailed(str(e)) from e
     except Exception as e:
-        save_evaluation_failure(user_response, "transcription", e)
+        save_evaluation_failure(
+            user_response, "transcription", e, {"retryable": has_retries_left(self)},
+        )
         raise self.retry(exc=e)
     finally:
         if os.path.exists(output_path):
@@ -511,20 +543,12 @@ def evaluate_user_response(self, user_answer_id, question_id):
         except UserResponse.DoesNotExist:
             return {"error": f"UserResponse {user_answer_id} does not exist"}
 
-        claim_status = mark_evaluation_attempt(
-            user_answer,
-            "evaluating",
-            "evaluation",
-            task_id=self.request.id or "",
-        )
-        if claim_status == "completed":
+        if not claim_answer(self, user_answer, "evaluating", "evaluation"):
             return {
                 "status": "already_completed",
                 "user_answer_id": user_answer_id,
                 "question_id": user_answer.question_id,
             }
-        if claim_status == "busy":
-            raise self.retry(exc=RuntimeError("Evaluation job lease is active"), countdown=15)
 
         queued_question_id, error = normalize_queued_question_id(
             user_answer,
@@ -609,7 +633,7 @@ def evaluate_user_response(self, user_answer_id, question_id):
                     evaluation_result.get("service_reason"),
                 )
                 evaluation_result = {**evaluation_result, "retryable": False}
-            retryable = evaluation_retry_allowed(
+            retryable = has_retries_left(self) and evaluation_retry_allowed(
                 evaluation_result,
                 self.request.retries,
             )
@@ -675,7 +699,7 @@ def evaluate_user_response(self, user_answer_id, question_id):
             "evaluation_result": evaluation_result,
         }
 
-    except (Ignore, Retry):
+    except (Ignore, Reject, Retry):
         raise
     except EvaluationTaskFailed:
         raise
@@ -683,7 +707,9 @@ def evaluate_user_response(self, user_answer_id, question_id):
         error = "Evaluation task exceeded its soft time limit"
         try:
             user_answer = UserResponse.objects.get(id=user_answer_id)
-            save_evaluation_failure(user_answer, "evaluation", error)
+            save_evaluation_failure(
+                user_answer, "evaluation", error, {"retryable": has_retries_left(self)},
+            )
         except UserResponse.DoesNotExist:
             pass
         raise self.retry(exc=TimeoutError(error))
@@ -707,16 +733,8 @@ def transcribe_single_task(self,user_response_id,):
         .select_related("question__subsection")
         .get(id=user_response_id)
     )
-    claim_status = mark_evaluation_attempt(
-        user_response,
-        "transcribing",
-        "transcription",
-        task_id=self.request.id or "",
-    )
-    if claim_status == "completed":
+    if not claim_answer(self, user_response, "transcribing", "transcription"):
         return user_response_id
-    if claim_status == "busy":
-        raise self.retry(exc=RuntimeError("Evaluation job lease is active"), countdown=15)
 
     if not user_response.answer_audio:
         error = save_missing_audio_failure(user_response)
@@ -761,7 +779,9 @@ def transcribe_single_task(self,user_response_id,):
         })
         raise EvaluationTaskFailed(str(e)) from e
     except Exception as e:
-        save_evaluation_failure(user_response, "transcription", e)
+        save_evaluation_failure(
+            user_response, "transcription", e, {"retryable": has_retries_left(self)},
+        )
         raise self.retry(exc=e)
     finally:
         if os.path.exists(output_path):
@@ -783,20 +803,12 @@ def evaluate_single_response(self, user_answer_id, question_id):
         except SingleResponse.DoesNotExist:
             return {"error": f"UserResponse {user_answer_id} does not exist"}
 
-        claim_status = mark_evaluation_attempt(
-            user_answer,
-            "evaluating",
-            "evaluation",
-            task_id=self.request.id or "",
-        )
-        if claim_status == "completed":
+        if not claim_answer(self, user_answer, "evaluating", "evaluation"):
             return {
                 "status": "already_completed",
                 "user_answer_id": user_answer_id,
                 "question_id": user_answer.question_id,
             }
-        if claim_status == "busy":
-            raise self.retry(exc=RuntimeError("Evaluation job lease is active"), countdown=15)
 
         queued_question_id, error = normalize_queued_question_id(
             user_answer,
@@ -881,7 +893,7 @@ def evaluate_single_response(self, user_answer_id, question_id):
                     evaluation_result.get("service_reason"),
                 )
                 evaluation_result = {**evaluation_result, "retryable": False}
-            retryable = evaluation_retry_allowed(
+            retryable = has_retries_left(self) and evaluation_retry_allowed(
                 evaluation_result,
                 self.request.retries,
             )
@@ -947,7 +959,7 @@ def evaluate_single_response(self, user_answer_id, question_id):
             "evaluation_result": evaluation_result,
         }
 
-    except (Ignore, Retry):
+    except (Ignore, Reject, Retry):
         raise
     except EvaluationTaskFailed:
         raise
@@ -955,7 +967,9 @@ def evaluate_single_response(self, user_answer_id, question_id):
         error = "Evaluation task exceeded its soft time limit"
         try:
             user_answer = SingleResponse.objects.get(id=user_answer_id)
-            save_evaluation_failure(user_answer, "evaluation", error)
+            save_evaluation_failure(
+                user_answer, "evaluation", error, {"retryable": has_retries_left(self)},
+            )
         except SingleResponse.DoesNotExist:
             pass
         raise self.retry(exc=TimeoutError(error))

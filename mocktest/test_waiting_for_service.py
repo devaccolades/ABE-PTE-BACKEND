@@ -12,6 +12,7 @@ from unittest.mock import patch
 import httpx
 import numpy as np
 import soundfile as sf
+from django.core.management import call_command
 from django.test import TestCase, override_settings
 from django.utils import timezone
 from openai import (
@@ -268,6 +269,30 @@ class SendAgainTests(WaitingTestCase):
         send.assert_called_once()
 
 
+class WhatPeopleSeeTests(WaitingTestCase):
+    def test_practice_page_says_the_answer_is_delayed(self):
+        self.marking.side_effect = NO_CONNECTION
+        response, job = self.answer(self.essay, practice=True)
+        tracking_id = job.outbox_events.get().event_id
+        self.mark(response)
+        page = self.client.get(f"/mocktest/single-response-status/{tracking_id}/").json()
+        self.assertEqual((page["status"], page["retrying"], page["terminal"], page["error"]),
+                         ("retrying", True, False, ""))
+        self.assertIn("temporarily delayed", page["message"])
+
+    def test_marking_by_hand_during_an_outage_leaves_the_answer_waiting(self):
+        self.speech.side_effect = NO_CONNECTION
+        for practice in (False, True):
+            with self.subTest(practice=practice):
+                response, job = self.answer(self.sentence, practice=practice)
+                output = StringIO()
+                options = {"single": True} if practice else {}
+                call_command("evaluate_response_now", str(response.pk), stdout=output, **options)
+                self.assertWaiting(response, job, "connection", "transcription")
+                self.assertIn("transcription_task_state=IGNORED", output.getvalue())
+                self.assertNotIn("evaluation_task_state", output.getvalue())
+
+
 class GiveUpTests(WaitingTestCase):
     """One bad answer must reach staff, but an outage must never fail an answer."""
 
@@ -320,6 +345,26 @@ class GiveUpTests(WaitingTestCase):
             self.service_works_for_someone_else(self.sentence)
         self.fail_again(response, error=TIMEOUT)
         self.assertGivenUp(response, job)
+
+    def test_one_bad_recording_fails_even_when_few_students_are_active(self):
+        response, job = self.answer(self.sentence)
+        for _ in range(3):
+            self.fail_again(response, times=5)
+            self.assertWaiting(response, job, "server_error", "transcription")
+            self.service_works_for_someone_else(self.sentence)
+        self.fail_again(response)
+        self.assertGivenUp(response, job)
+
+    def test_partial_outage_never_fails_the_answer(self):
+        # Someone gets through every time, but most answers do not.
+        response, job = self.answer(self.sentence)
+        for _ in range(12):
+            self.fail_again(response)
+            self.service_works_for_someone_else(self.sentence)
+            for _ in range(2):
+                self.fail_again(self.answer(self.sentence)[0])
+        self.fail_again(response)
+        self.assertWaiting(response, job, "server_error", "transcription")
 
     def test_outage_that_starts_while_others_still_get_through(self):
         # The first failure lands just before the service goes down for everyone.

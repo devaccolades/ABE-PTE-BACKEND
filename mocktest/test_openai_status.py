@@ -15,7 +15,7 @@ from mocktest.models import (
     EvaluationAttempt, MockTest, MockTestSection, Question, Section, SingleResponse, SubSection,
     UserMockTestSession, UserResponse,
 )
-from mocktest.services.evaluation_jobs import prepare_evaluation_dispatch
+from mocktest.services.evaluation_jobs import finish_evaluation_attempt, prepare_evaluation_dispatch
 from mocktest.services.openai_status import openai_status
 from mocktest.services.service_waiting import wait_for_service
 from mocktest.tasks import evaluation_retry_allowed, mark_evaluation_attempt
@@ -118,17 +118,27 @@ class OpenAIStatusTests(TestCase):
         self.response("failed", "Evaluation output failed validation: bad score", minutes_ago=1)
         self.assertEqual(openai_status()["affected"], 0)
 
-    def waiting(self, reason="connection", single=False):
+    def waiting(self, reason="connection", single=False, stage="evaluation"):
         response = self.response("pending", single=single)
         prepare_evaluation_dispatch(response)
-        mark_evaluation_attempt(response, "evaluating", "evaluation")
-        wait_for_service(response, "evaluation", "OpenAI API error", reason)
+        mark_evaluation_attempt(response, "evaluating", stage)
+        wait_for_service(response, stage, "OpenAI API error", reason)
         return response
+
+    def finished(self, stage, result, minutes_ago=0):
+        response = self.response("pending")
+        prepare_evaluation_dispatch(response)
+        mark_evaluation_attempt(response, "evaluating", stage)
+        finish_evaluation_attempt(response, succeeded=True, result=result)
+        response.evaluation_status = "completed"
+        response.last_evaluation_attempt_at = self.now - timedelta(minutes=minutes_ago)
+        response.save()
 
     def test_waiting_answers_show_even_while_other_answers_complete(self):
         self.waiting()
-        # A reading answer, which never uses AI, is marked later.
-        self.response("completed", minutes_ago=-5)
+        # Later a reading answer, which never uses AI, is marked and a recording is transcribed.
+        self.finished("evaluation", {"ok": True, "evaluation": {"scores": {}}}, minutes_ago=-5)
+        self.finished("transcription", {"transcription": {"text": "words"}})
         status = openai_status()
         self.assertEqual((status["state"], status["waiting"], status["affected"]), ("waiting", 1, 0))
         self.assertEqual(status["title"], "The AI service is not answering")
@@ -170,6 +180,23 @@ class OpenAIStatusTests(TestCase):
                          ("credits_exhausted", "OpenAI credits exhausted"))
         self.assertEqual(status["detail"], "1 answer is waiting. "
                          "Add credits and it will be marked automatically.")
+
+    def test_working_again_while_the_last_answers_are_marked(self):
+        self.waiting("credits")
+        self.waiting("credits")
+        self.finished("evaluation", {"ok": True, "model": "test-model", "evaluation": {}})
+        status = openai_status()
+        self.assertEqual((status["state"], status["waiting"]), ("working", 2))
+        self.assertEqual(status["detail"], "Working again. 2 answers are waiting "
+                         "and will be marked automatically.")
+        # It goes down again.
+        self.waiting("connection")
+        self.assertEqual(openai_status()["state"], "waiting")
+
+    def test_marking_does_not_prove_transcription_works(self):
+        self.waiting(stage="transcription")
+        self.finished("evaluation", {"ok": True, "model": "test-model", "evaluation": {}})
+        self.assertEqual(openai_status()["state"], "waiting")
 
     def test_working_again_once_nothing_waits(self):
         response = self.waiting()

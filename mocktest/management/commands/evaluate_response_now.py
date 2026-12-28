@@ -106,7 +106,8 @@ class Command(BaseCommand):
         if needs_transcription:
             transcription_result = transcribe_task.apply(args=(response.id,))
             self.stdout.write(f"transcription_task_state={transcription_result.state}")
-            if transcription_result.failed():
+            # During an outage the task is ignored: the answer waits and is sent again later.
+            if not transcription_result.successful():
                 self.stdout.write(str(transcription_result.result))
                 return
 
@@ -120,7 +121,8 @@ class Command(BaseCommand):
         if needs_transcription:
             transcription_result = transcribe_single_task.apply(args=(response.id,))
             self.stdout.write(f"transcription_task_state={transcription_result.state}")
-            if transcription_result.failed():
+            # During an outage the task is ignored: the answer waits and is sent again later.
+            if not transcription_result.successful():
                 self.stdout.write(str(transcription_result.result))
                 return
 

@@ -76,8 +76,12 @@ stage=waiting_for_service
 3. Run `pm2 show celery-beat`. Celery Beat sends waiting answers again. If it is
    not online, they wait forever.
 
-An answer that times out or gets a server error 10 times in a row, while other answers
-of the same kind are being marked, is marked as failed so that staff can look at it.
+One damaged answer must not wait forever. An answer is marked as failed, so that staff
+can look at it, when both of these are true:
+
+- it timed out or got a server error at least 10 times in a row;
+- in at least 3 of the gaps between those tries, the service worked for most other
+  answers. For marking, only the same question type counts.
 
 ## Common failure: Redis/Celery unavailable during submission
 

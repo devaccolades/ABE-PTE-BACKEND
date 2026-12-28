@@ -8,7 +8,7 @@ import httpx
 from billiard.exceptions import SoftTimeLimitExceeded
 from django.test import SimpleTestCase, TestCase, override_settings
 from openai import (
-    APIConnectionError, APITimeoutError, AuthenticationError, BadRequestError,
+    APIConnectionError, APIStatusError, APITimeoutError, AuthenticationError, BadRequestError,
     InternalServerError, PermissionDeniedError, RateLimitError,
 )
 
@@ -35,6 +35,7 @@ def no_connection():
 CASES = (
     (APITimeoutError(request=REQUEST), "timeout"),
     (SoftTimeLimitExceeded(), "timeout"),
+    (status_error(APIStatusError, 408), "timeout"),
     (no_connection(), "connection"),
     (status_error(RateLimitError, 429, {"code": "insufficient_quota"}), "credits"),
     (status_error(RateLimitError, 429, {"code": "rate_limit_exceeded"}), "rate_limited"),

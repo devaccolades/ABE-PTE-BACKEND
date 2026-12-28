@@ -45,6 +45,8 @@ def service_unavailable_reason(error):
     if isinstance(error, RateLimitError):
         return "credits" if is_credits_exhausted(error) else "rate_limited"
     if isinstance(error, APIStatusError):
+        if error.status_code == 408:
+            return "timeout"
         if error.status_code in (401, 403):
             return "auth"
         if error.status_code >= 500:

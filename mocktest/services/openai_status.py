@@ -6,6 +6,7 @@ from django.urls import reverse
 from examinor.services.openai_errors import SERVICE_UNAVAILABLE_CODE
 from mocktest.models import EvaluationAttempt, SingleResponse, UserResponse
 from mocktest.services.evaluation_jobs import response_type_for
+from mocktest.services.service_waiting import service_worked_since
 
 
 BILLING_URL = "https://platform.openai.com/settings/organization/billing/"
@@ -39,7 +40,10 @@ def _later(*values):
 
 
 def _waiting_answers():
-    """Count the answers waiting for the AI service, with the latest reason and first outage."""
+    """Count the answers waiting for the AI service.
+
+    Also returns the reason and first time it was down, or None when it has worked since.
+    """
     count, latest, since = 0, None, None
     for model in RESPONSE_MODELS:
         # The outage stays in the result while an answer is being tried again, so it still counts.
@@ -59,12 +63,23 @@ def _waiting_answers():
             error_category=SERVICE_UNAVAILABLE_CODE,
         ).aggregate(first=Min("started_at"))["first"]
         since = min(filter(None, (since, first_outage)), default=None)
-    reason = latest.evaluation_result.get("service_reason") if latest else None
-    return count, reason, since
+    if latest is None:
+        return 0, None, None
+    stage = latest.evaluation_result.get("stage")
+    last_outage = EvaluationAttempt.objects.filter(
+        stage=stage, error_category=SERVICE_UNAVAILABLE_CODE,
+    ).aggregate(last=Max("finished_at"))["last"]
+    if last_outage and service_worked_since(stage, last_outage):
+        return count, None, None
+    return count, latest.evaluation_result.get("service_reason"), since
+
+
+def _answers_waiting(count):
+    return "1 answer is waiting" if count == 1 else f"{count} answers are waiting"
 
 
 def _waiting_status(count, reason, since):
-    answers, they = ("1 answer is", "it") if count == 1 else (f"{count} answers are", "they")
+    they = "it" if count == 1 else "they"
     if reason == "credits":
         state, tone, title = "credits_exhausted", "danger", "OpenAI credits exhausted"
         advice = f"Add credits and {they} will be marked automatically."
@@ -75,13 +90,13 @@ def _waiting_status(count, reason, since):
         state, tone, title = "waiting", "warning", "The AI service is not answering"
         advice = f"{they.capitalize()} will be marked automatically when the service is back."
     return {"state": state, "tone": tone, "since": since, "title": title,
-            "detail": f"{answers} waiting. {advice}"}
+            "detail": f"{_answers_waiting(count)}. {advice}"}
 
 
 def openai_status():
     """Return the current OpenAI state for the dashboard and admin warnings.
 
-    Answers waiting for the service show that it is down, whatever else completes.
+    Answers waiting for the service show that it is down, until AI marks an answer again.
     Otherwise an outage is current when its latest failure is newer than the latest
     successful evaluation; once evaluations succeed again, earlier failures are
     reported as needing a retry.
@@ -108,7 +123,7 @@ def openai_status():
         "failed_url": reverse("admin:mocktest_userresponse_changelist") + "?evaluation_status__exact=failed",
         "single_failed_url": reverse("admin:mocktest_singleresponse_changelist") + "?evaluation_status__exact=failed",
     }
-    if waiting_count:
+    if waiting_reason:
         return {**status, **_waiting_status(waiting_count, waiting_reason, waiting_since)}
     if credit_count and current(credit_latest):
         return {**status, "state": "credits_exhausted", "tone": "danger", "since": credit_latest,
@@ -118,9 +133,12 @@ def openai_status():
         return {**status, "state": "rate_limited", "tone": "warning", "since": limit_latest,
                 "title": "OpenAI is rejecting requests",
                 "detail": "Rate limit or credits: evaluations are failing. Check the OpenAI billing page, then retry the failed responses."}
-    detail = "Evaluations are completing normally."
+    notes = []
+    if waiting_count:
+        notes.append(f"{_answers_waiting(waiting_count)} and will be marked automatically.")
     if status["affected"]:
-        detail = (f"Working again. {status['affected']} response(s) failed during an earlier "
-                  "OpenAI outage and need a retry.")
+        notes.append(f"{status['affected']} response(s) failed during an earlier "
+                     "OpenAI outage and need a retry.")
+    detail = " ".join(["Working again.", *notes]) if notes else "Evaluations are completing normally."
     return {**status, "state": "working", "tone": "success", "since": None,
             "title": "OpenAI working", "detail": detail}

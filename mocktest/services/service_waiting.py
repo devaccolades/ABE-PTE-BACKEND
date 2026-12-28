@@ -1,7 +1,9 @@
 """Keep an answer waiting while the AI service it needs is down."""
 
+from bisect import bisect
+from collections import Counter
 from datetime import timedelta
-from itertools import pairwise
+from itertools import takewhile
 
 from django.db import transaction
 from django.utils import timezone
@@ -14,7 +16,7 @@ from mocktest.services.evaluation_jobs import _latest_job
 WAITING_STAGE = "waiting_for_service"
 RETRY_DELAYS_SECONDS = (60, 120, 300)
 MAX_FAILURES_WHILE_SERVICE_WORKS = 10
-# One mark between two tries can be the edge of an outage; three are not.
+# Working once between two tries can be the edge of an outage; three times is not.
 MIN_TIMES_SERVICE_WORKED = 3
 # A refused key, empty account, rate limit or lost connection is never one answer's fault.
 REASONS_ONE_ANSWER_CAN_CAUSE = frozenset({"timeout", "server_error"})
@@ -37,7 +39,7 @@ def wait_for_service(response, stage, error, reason):
         job = EvaluationJob.objects.select_for_update().get(pk=job.pk)
         attempt = job.attempts.filter(finished_at__isnull=True).order_by("-attempt_number").first()
         earlier = _earlier_outages(job, stage)
-        if attempt and _is_this_answers_fault(job, stage, reason, [attempt, *earlier]):
+        if attempt and _is_this_answers_fault(job, stage, reason, [*earlier, attempt.started_at]):
             return False
 
         now = timezone.now()
@@ -84,52 +86,62 @@ def wait_for_service(response, stage, error, reason):
     return True
 
 
+def service_worked_since(stage, when):
+    """True when the service finished any answer at this stage after the given time."""
+    finished = EvaluationAttempt.objects.filter(stage=stage, error_category="", finished_at__gt=when)
+    if stage == "transcription":
+        return finished.exists()
+    return any(map(_used_the_service, finished.values_list("normalized_result", flat=True).iterator()))
+
+
 def _earlier_outages(job, stage):
-    """Tries at this stage that ended in an outage, newest first, back to the last that did not."""
-    outages = []
+    """Start times of the unbroken run of outages before this try, oldest first."""
     tries = job.attempts.filter(stage=stage, finished_at__isnull=False).order_by("-attempt_number")
-    for attempt in tries[:MAX_FAILURES_WHILE_SERVICE_WORKS - 1]:
-        if attempt.error_category != SERVICE_UNAVAILABLE_CODE:
-            break
-        outages.append(attempt)
-    return outages
-
-
-def _is_this_answers_fault(job, stage, reason, outages):
-    """True when only this answer keeps failing: the service worked for others between its tries."""
-    if reason not in REASONS_ONE_ANSWER_CAN_CAUSE or len(outages) < MAX_FAILURES_WHILE_SERVICE_WORKS:
-        return False
-    tries = [attempt.started_at for attempt in reversed(outages)]
-    worked_at = _times_service_worked(job, stage, since=tries[0])
-    gaps_it_worked_in = sum(
-        any(start < worked < end for worked in worked_at) for start, end in pairwise(tries)
+    outages = takewhile(
+        lambda attempt: attempt[1] == SERVICE_UNAVAILABLE_CODE,
+        tries.values_list("started_at", "error_category"),
     )
-    return gaps_it_worked_in >= MIN_TIMES_SERVICE_WORKED
+    return [started_at for started_at, _ in outages][::-1]
 
 
-def _times_service_worked(job, stage, since):
-    """When the service finished other answers at this stage."""
-    finished = EvaluationAttempt.objects.filter(
-        stage=stage, finished_at__gt=since, error_category="",
+def _is_this_answers_fault(job, stage, reason, tries):
+    """True when only this answer keeps failing: between its tries, most others worked."""
+    if reason not in REASONS_ONE_ANSWER_CAN_CAUSE or len(tries) < MAX_FAILURES_WHILE_SERVICE_WORKS:
+        return False
+    # In a partial outage a few answers still get through, so count both sides of each gap.
+    balance = Counter()
+    for finished_at, worked in _other_answers(job, stage, tries[0], tries[-1]):
+        balance[bisect(tries, finished_at)] += 1 if worked else -1
+    return sum(total > 0 for total in balance.values()) >= MIN_TIMES_SERVICE_WORKED
+
+
+def _other_answers(job, stage, after, before):
+    """When other answers finished this stage, and whether the service worked for them."""
+    others = EvaluationAttempt.objects.filter(
+        stage=stage, finished_at__gt=after, finished_at__lt=before,
+        error_category__in=("", SERVICE_UNAVAILABLE_CODE),
     ).exclude(job=job)
     if stage == "transcription":
-        return list(finished.values_list("finished_at", flat=True))
+        rows = others.values_list("finished_at", "error_category")
+        return [(finished_at, not outage) for finished_at, outage in rows]
 
     # Long answers can time out while short ones work, so compare like with like.
     subsection = Question.objects.filter(pk=job.question_id).values("subsection__name")
     same_type = Question.objects.filter(subsection__name__in=subsection).values("pk")
+    rows = others.filter(job__question_id__in=same_type).values_list(
+        "finished_at", "error_category", "normalized_result",
+    )
     return [
-        finished_at
-        for finished_at, result in finished.filter(job__question_id__in=same_type)
-        .values_list("finished_at", "normalized_result")
-        if _used_the_service(result)
+        (finished_at, not outage)
+        for finished_at, outage, result in rows
+        if outage or _used_the_service(result)
     ]
 
 
 def _used_the_service(result):
-    evaluation = result.get("evaluation") or {}
-    return not (
-        evaluation.get("evaluation_source") == "system"
-        or result.get("provider_called") is False
-        or result.get("cached")
+    """False for marks made without AI: our own rules, automatic zeros and saved results."""
+    return bool(
+        result.get("model")
+        and result.get("provider_called") is not False
+        and not result.get("cached")
     )

@@ -1,4 +1,5 @@
 from mocktest.services.evaluation_breakdown import build_evaluation_breakdown
+from mocktest.services.service_waiting import WAITING_STAGE
 
 
 ACTIVE_JOB_STATUSES = {
@@ -40,7 +41,7 @@ def build_single_practice_status(response, job):
         "status": status,
         "stage": response.evaluation_stage or _stage_for_job(job),
         "terminal": status in {"completed", "failed"},
-        "retrying": job.status == "waiting_retry",
+        "retrying": status == "retrying",
         "message": _status_message(status, feedback, error),
         "feedback": feedback,
         "transcript": _transcript_text(response.transcribed_audio_data),
@@ -58,7 +59,9 @@ def _public_status(response, job):
         return "completed"
     if job.status in {"failed_permanent", "manual_review"}:
         return "failed"
-    if job.status == "waiting_retry":
+    if job.status == "waiting_retry" or (
+        response.evaluation_status == "pending" and response.evaluation_stage == WAITING_STAGE
+    ):
         return "retrying"
     if job.status in ACTIVE_JOB_STATUSES:
         if response.evaluation_status in {"transcribing", "evaluating"}:

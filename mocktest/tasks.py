@@ -13,7 +13,9 @@ from django.core.exceptions import ObjectDoesNotExist
 from django.conf import settings
 from django.db import DatabaseError
 from django.utils import timezone
-from mocktest.services.evaluation_jobs import MAX_UNFINISHED_TRIES, seconds_until_free
+from mocktest.services.evaluation_jobs import (
+    MAX_UNFINISHED_TRIES, STOPPED_CODE, seconds_until_free,
+)
 from mocktest.services.evaluation_input import (
     NO_SPEECH_ANSWER_STATUS,
     question_requires_audio,
@@ -168,7 +170,7 @@ def claim_answer(task, response, status, stage):
         run_again_when_free(task, response)
     if claim_status == "stopped":
         error = f"Marking stopped unexpectedly {MAX_UNFINISHED_TRIES} times in a row."
-        save_evaluation_failure(response, stage, error, {"code": "marking_stopped"})
+        save_evaluation_failure(response, stage, error, {"code": STOPPED_CODE})
         raise EvaluationTaskFailed(error)
     return claim_status != "completed"
 

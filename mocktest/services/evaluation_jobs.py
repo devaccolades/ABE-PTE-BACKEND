@@ -24,6 +24,7 @@ from mocktest.services.evaluation_input import question_requires_audio
 OUTBOX_LOCK_SECONDS = 120
 # An answer that stops the worker every time must not be tried for ever.
 MAX_UNFINISHED_TRIES = 3
+STOPPED_CODE = "marking_stopped"
 
 
 def evaluation_engine_version():
@@ -267,7 +268,7 @@ def start_evaluation_attempt(response, stage, task_id=""):
             and _lease_is_active(job, now=now)
         ):
             return "busy"
-        if _keeps_stopping(job):
+        if _keeps_stopping(job) or _already_given_up(job, response):
             return "stopped"
 
         job.current_attempt += 1
@@ -376,11 +377,28 @@ def _keeps_stopping(job):
     return len(ends) == MAX_UNFINISHED_TRIES and not any(ends)
 
 
+def _already_given_up(job, response):
+    """True until staff requeue an answer that kept stopping the worker.
+
+    When the whole worker dies, Redis keeps its message and returns it later.
+    """
+    result = response.evaluation_result
+    return (
+        job.status == "failed_permanent"
+        and isinstance(result, dict)
+        and result.get("code") == STOPPED_CODE
+    )
+
+
 def _latest_job(response):
+    return newest_job(response_type_for(response), response.pk)
+
+
+def newest_job(response_type, response_id):
     return (
         EvaluationJob.objects.filter(
-            response_type=response_type_for(response),
-            response_id=response.pk,
+            response_type=response_type,
+            response_id=response_id,
         )
         .order_by("-created_at", "-pk")
         .first()

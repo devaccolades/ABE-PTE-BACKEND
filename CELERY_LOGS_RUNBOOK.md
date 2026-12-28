@@ -153,8 +153,9 @@ An answer that stops the worker 3 times in a row is marked as failed:
 Marking stopped unexpectedly 3 times in a row.
 ```
 
-Look for the cause first, for example low memory or a very long recording. Then use
-`Requeue` in Django admin, which allows 3 more tries.
+It is not tried again until staff requeue it, even if Redis still returns an old message
+for it. Look for the cause first, for example low memory or a very long recording. Then
+use `Requeue` in Django admin, which allows 3 more tries.
 
 ## Check runtime health
 

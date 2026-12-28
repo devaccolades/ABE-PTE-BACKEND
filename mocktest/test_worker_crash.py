@@ -6,7 +6,8 @@ These run the real Celery tasks. Only the OpenAI client, ffmpeg and sending are 
 from datetime import timedelta
 
 from billiard.exceptions import SoftTimeLimitExceeded
-from celery.exceptions import Reject
+from celery.exceptions import Ignore, Reject
+from django.db import connection
 from django.test import override_settings
 from django.utils import timezone
 from kombu.exceptions import OperationalError
@@ -15,7 +16,7 @@ from mocktest.models import EvaluationJob
 from mocktest.services.evaluation_queue import queue_response_evaluation
 from mocktest.services.service_waiting import wait_for_service
 from mocktest.services.single_practice import build_single_practice_status
-from mocktest.tasks import mark_evaluation_attempt
+from mocktest.tasks import mark_evaluation_attempt, transcribe_single_task, transcribe_task
 from mocktest.test_waiting_for_service import HEARD, MARKED, WaitingTestCase
 
 
@@ -115,12 +116,58 @@ class WorkerCrashTests(WaitingTestCase):
                     self.assertEqual(job.status, "failed_permanent")
                     service.assert_not_called()
 
+    def test_leftover_message_does_not_start_a_stopped_answer_again(self):
+        # When the whole worker dies, Redis keeps its message and returns it an hour later.
+        for question, run, service in (
+            (self.essay, self.mark, self.marking), (self.sentence, self.transcribe, self.speech),
+        ):
+            for practice in (False, True):
+                with self.subTest(question=question.name, practice=practice):
+                    response, job = self.answer(question, practice=practice)
+                    self.crash(response, times=3, minutes_ago=7)
+
+                    for _ in range(4):
+                        run(response)
+
+                        self.assertEqual(response.evaluation_status, "failed")
+                        self.assertIn("stopped unexpectedly 3 times", response.evaluation_error)
+                        job.refresh_from_db()
+                        self.assertEqual((job.status, job.current_attempt), ("failed_permanent", 3))
+                    service.assert_not_called()
+
+    def test_recording_still_goes_on_to_marking_after_the_wait(self):
+        for practice, task in ((False, transcribe_task), (True, transcribe_single_task)):
+            with self.subTest(practice=practice):
+                response, _ = self.answer(self.sentence, practice=practice)
+                self.crash(response)
+                # apply() drops the chain, so set the request that a worker would.
+                task.push_request(id="task-1", args=(response.pk,), kwargs={}, chain=["marking"], retries=0)
+                self.addCleanup(task.pop_request)
+
+                with self.assertRaises(Ignore):
+                    task.run(response.pk)
+
+                self.assertEqual(self.send.call_args.kwargs["chain"], ["marking"])
+
     def test_staff_can_retry_an_answer_that_stopped_the_worker(self):
         response, _ = self.answer(self.essay)
         self.crash(response, times=3, minutes_ago=7)
         self.mark(response)
         queue_response_evaluation(response)
         self.crash(response, times=2, minutes_ago=7)
+
+        self.mark(response)
+
+        self.assertEqual(response.evaluation_status, "completed")
+
+    def test_answer_that_failed_for_another_reason_can_run_again(self):
+        # evaluate_response_now runs a failed answer directly, without a requeue.
+        response, job = self.answer(self.essay)
+        self.marking.side_effect = RuntimeError("unexpected")
+        self.mark(response)
+        job.refresh_from_db()
+        self.assertEqual(job.status, "failed_permanent")
+        self.marking.side_effect = None
 
         self.mark(response)
 
@@ -195,3 +242,27 @@ class RetryStateTests(WaitingTestCase):
                 job.refresh_from_db()
                 self.assertEqual(job.status, "waiting_retry")
                 self.assertIs(response.evaluation_result["retryable"], True)
+
+
+class PracticePageTimingTests(WaitingTestCase):
+    def test_page_never_says_completed_without_the_score(self):
+        self.marking.return_value = MARKED
+        for query in range(1, 4):
+            with self.subTest(marking_ends_before_query=query):
+                response, job = self.answer(self.essay, practice=True)
+                url = f"/mocktest/single-response-status/{job.outbox_events.get().event_id}/"
+                seen = 0
+
+                def finish_marking_first(execute, *args):
+                    nonlocal seen
+                    seen += 1
+                    if seen == query:
+                        self.mark(response)
+                    return execute(*args)
+
+                with connection.execute_wrapper(finish_marking_first):
+                    page = self.client.get(url).json()
+
+                self.assertGreaterEqual(seen, query)
+                if page["terminal"]:
+                    self.assertTrue(page["score_breakdown"])

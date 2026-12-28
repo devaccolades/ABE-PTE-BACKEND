@@ -52,16 +52,32 @@ HTTP Request: POST https://api.openai.com/v1/responses "HTTP/1.1 200 OK"
 Task mocktest.tasks.evaluate_user_response[...] succeeded
 ```
 
-## Common failure: OpenAI quota/rate limit
+## Answers are waiting for the AI service
 
-If the API key is rate-limited, logs show:
+When OpenAI cannot be reached, is overloaded, refuses the key or has no credits,
+the answer waits instead of failing. The log shows:
 
 ```text
 HTTP Request: POST https://api.openai.com/v1/responses "HTTP/1.1 429 Too Many Requests"
-Retry in 60s: Exception('OpenAI API rate limit exceeded')
+Task mocktest.tasks.evaluate_user_response[...] ignored
 ```
 
-This means Celery is working, but OpenAI rejected the request. Fix by waiting for the limit window to reset, increasing quota, or using a valid API key/project with available quota.
+`ignored` means the answer went back in the queue. It is tried again after 1, 2 and
+then every 5 minutes, and is marked as soon as OpenAI answers. Its state is:
+
+```text
+status=pending
+stage=waiting_for_service
+```
+
+1. Open the staff dashboard at `/admin/`. It shows how many answers are waiting and why.
+   Add credits or correct the key if that is the reason.
+2. Run `python manage.py check_evaluation_runtime`.
+3. Run `pm2 show celery-beat`. Celery Beat sends waiting answers again. If it is
+   not online, they wait forever.
+
+An answer that times out or gets a server error 10 times in a row, while other answers
+of the same kind are being marked, is marked as failed so that staff can look at it.
 
 ## Common failure: Redis/Celery unavailable during submission
 
@@ -160,4 +176,5 @@ pm2 logs celery-beat --lines 100
 ```
 
 Run only one `celery-beat` process. It schedules a check every five minutes for
-responses stuck in `transcribing` or `evaluating` for at least 20 minutes.
+responses stuck in `transcribing` or `evaluating` for at least 20 minutes, and a
+check every minute for answers waiting to be sent again.

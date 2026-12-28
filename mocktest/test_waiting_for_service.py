@@ -4,6 +4,8 @@ These run the real Celery tasks. Only the OpenAI client and ffmpeg are replaced.
 """
 
 import json
+from datetime import timedelta
+from io import StringIO
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -17,6 +19,7 @@ from openai import (
     InternalServerError, RateLimitError,
 )
 
+from mocktest.management.commands.check_evaluation_runtime import Command as RuntimeCheck
 from mocktest.models import (
     EvaluationJob, EvaluationOutbox, MockTest, MockTestSection, Question, Section,
     SingleResponse, SubSection, UserMockTestSession, UserResponse,
@@ -378,3 +381,35 @@ class GiveUpTests(WaitingTestCase):
         self.marking.side_effect = WRONG_KEY
         self.mark(response)
         self.assertWaiting(response, job, "auth")
+
+
+@override_settings(EVALUATION_OUTBOX_STALE_SECONDS=300)
+class RuntimeCheckTests(WaitingTestCase):
+    def setUp(self):
+        super().setUp()
+        self.marking.side_effect = NO_CONNECTION
+        response, self.job = self.answer(self.essay)
+        self.mark(response)
+        self.waiting = self.job.outbox_events.filter(published_at__isnull=True)
+        self.waiting.update(created_at=timezone.now() - timedelta(hours=2))
+
+    def stuck(self):
+        failures = []
+        RuntimeCheck(stdout=StringIO())._check_evaluation_outbox(failures)
+        return failures
+
+    def due(self, when):
+        EvaluationJob.objects.filter(pk=self.job.pk).update(available_at=when)
+
+    def test_waiting_work_is_not_reported_as_stuck(self):
+        self.due(timezone.now() + timedelta(minutes=5))
+        self.assertEqual(self.stuck(), [])
+        # Its next try was due an hour ago, so nothing is sending the queue.
+        self.due(timezone.now() - timedelta(hours=1))
+        self.assertEqual(len(self.stuck()), 1)
+
+    def test_work_that_cannot_be_published_is_still_reported(self):
+        # Each failed publish moves the next try later, which must not hide the problem.
+        self.due(timezone.now() + timedelta(minutes=5))
+        self.waiting.update(last_error="ConnectionError: Redis unavailable", publish_attempts=8)
+        self.assertEqual(len(self.stuck()), 1)

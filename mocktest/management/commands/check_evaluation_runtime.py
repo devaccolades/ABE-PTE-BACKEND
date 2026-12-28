@@ -1,7 +1,8 @@
 from celery import current_app
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
-from django.db.models import Min
+from django.db.models import Case, F, Min, When
+from django.db.models.functions import Greatest
 from django.db.utils import OperationalError, ProgrammingError
 from django.utils import timezone
 from redis import Redis
@@ -218,7 +219,14 @@ class Command(BaseCommand):
             unpublished = EvaluationOutbox.objects.filter(published_at__isnull=True)
             count = unpublished.count()
             failed_count = unpublished.exclude(last_error="").count()
-            oldest = unpublished.aggregate(value=Min("created_at"))["value"]
+            # An answer waiting for an AI service is not late until its next try is due.
+            # A failed publish also moves that time later, so those count from creation.
+            oldest = unpublished.annotate(
+                since=Case(
+                    When(last_error="", then=Greatest("created_at", "job__available_at")),
+                    default=F("created_at"),
+                )
+            ).aggregate(value=Min("since"))["value"]
         except (OperationalError, ProgrammingError):
             self.stdout.write("status=unavailable")
             failures.append(

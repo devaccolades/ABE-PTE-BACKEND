@@ -10,6 +10,7 @@ from django.conf import settings
 
 from examinor.models import EvaluationCache
 from examinor.services.evaluator import evaluate_with_openai
+from examinor.services.openai_errors import service_failure_fields
 from examinor.services.repetitive_answer import apply_answer_integrity_override
 
 
@@ -196,7 +197,7 @@ def audit_source_fidelity(task_type, answer, source, *, use_cache=True):
             if not response.get("success"):
                 return _failure(response.get("error") or "Source fidelity provider failed.",
                                 retryable=response.get("retryable") is not False,
-                                prompt_hash=key, model=model)
+                                prompt_hash=key, model=model, **service_failure_fields(response))
             data = response.get("data")
             valid, error = validate_fidelity_assessment(data, answer, source)
             if valid:

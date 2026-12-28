@@ -1,5 +1,6 @@
 from io import BytesIO
 
+from django.conf import settings
 from django.contrib import admin, messages
 from django.contrib.auth.models import Group, User
 from django.urls import path, reverse
@@ -37,6 +38,17 @@ def add_api_limit_warning(modeladmin, request):
         return
     level = messages.ERROR if status["state"] == "credits_exhausted" else messages.WARNING
     modeladmin.message_user(request, f"{status['title']}. {status['detail']}", level=level)
+
+
+def requeue_message(answer, mode):
+    if mode == "already_completed":
+        return f"{answer} is already marked for this answer; nothing was requeued."
+    if mode == "already_processing":
+        return (
+            f"{answer} is already in the queue or being marked; nothing was sent. If it stays "
+            f"pending, retry {settings.EVALUATION_STALE_AFTER_MINUTES} minutes after it was sent."
+        )
+    return f"{answer} queued for {mode}."
 
 
 def evaluation_status_badge(obj):
@@ -485,7 +497,7 @@ class UserMockTestSessionAdmin(ModelAdmin):
         responses = (
             UserResponse.objects
             .filter(user_session__in=sessions)
-            .filter(Q(evaluated=False) | Q(evaluation_status="failed"))
+            .filter(Q(evaluated=False) | Q(evaluation_status__in=("failed", "pending")))
             .exclude(evaluation_status__in=["transcribing", "evaluating"])
             .select_related("question__subsection")
         )
@@ -498,8 +510,7 @@ class UserMockTestSessionAdmin(ModelAdmin):
                 non_retryable += 1
                 continue
             try:
-                queue_response_evaluation(response)
-                queued += 1
+                queued += queue_response_evaluation(response) != "already_processing"
             except EvaluationQueueUnavailable:
                 queue_failures += 1
 
@@ -716,15 +727,7 @@ class UserResponseAdmin(ModelAdmin):
         else:
             try:
                 mode = queue_response_evaluation(response)
-                self.message_user(
-                    request,
-                    (
-                        f"Response {response.id} is already marked for this "
-                        "answer; nothing was requeued."
-                    )
-                    if mode == "already_completed"
-                    else f"Response {response.id} queued for {mode}.",
-                )
+                self.message_user(request, requeue_message(f"Response {response.id}", mode))
             except EvaluationQueueUnavailable as exc:
                 self.message_user(request, str(exc), level=messages.ERROR)
 
@@ -742,10 +745,9 @@ class UserResponseAdmin(ModelAdmin):
             if response.evaluation_status in ("transcribing", "evaluating"):
                 continue
             try:
-                if queue_response_evaluation(response) == "already_completed":
-                    already_marked += 1
-                else:
-                    queued += 1
+                mode = queue_response_evaluation(response)
+                already_marked += mode == "already_completed"
+                queued += mode not in ("already_completed", "already_processing")
             except EvaluationQueueUnavailable:
                 queue_failures += 1
 
@@ -1001,15 +1003,7 @@ class SingleResponseAdmin(ModelAdmin):
         else:
             try:
                 mode = queue_response_evaluation(response)
-                self.message_user(
-                    request,
-                    (
-                        f"Single response {response.id} is already marked for this "
-                        "answer; nothing was requeued."
-                    )
-                    if mode == "already_completed"
-                    else f"Single response {response.id} queued for {mode}.",
-                )
+                self.message_user(request, requeue_message(f"Single response {response.id}", mode))
             except EvaluationQueueUnavailable as exc:
                 self.message_user(request, str(exc), level=messages.ERROR)
 
@@ -1027,10 +1021,9 @@ class SingleResponseAdmin(ModelAdmin):
             if response.evaluation_status in ("transcribing", "evaluating"):
                 continue
             try:
-                if queue_response_evaluation(response) == "already_completed":
-                    already_marked += 1
-                else:
-                    queued += 1
+                mode = queue_response_evaluation(response)
+                already_marked += mode == "already_completed"
+                queued += mode not in ("already_completed", "already_processing")
             except EvaluationQueueUnavailable:
                 queue_failures += 1
 

@@ -79,29 +79,35 @@ stage=waiting_for_service
 One damaged answer must not wait forever. An answer is marked as failed, so that staff
 can look at it, when both of these are true:
 
-- it timed out or got a server error at least 10 times in a row;
+- it timed out or got a server error at least 10 times in a row while the service was
+  working for others. Failures during a full outage do not count;
 - in at least 3 of the gaps between those tries, the service worked for most other
   answers. For marking, only the same question type counts.
+
+When several answers are damaged at once, most answers seem to fail. So after a day of
+this, it is enough that the service worked for any other answer in 3 of the gaps. When few
+students are active, this can take a few days.
 
 ## Common failure: Redis/Celery unavailable during submission
 
 The answer remains saved. Its evaluation state is recorded as:
 
 ```text
-status=failed
+status=pending
 stage=queueing
 error=Evaluation queue unavailable (...)
 ```
 
-Restore Redis and the Celery worker, run the runtime health check, then retry the
-question or session from Django admin. The API returns `201 Created` with
+Restore Redis, the Celery worker and Celery Beat, then run the runtime health check. The
+answer is sent again automatically. The API returns `201 Created` with
 `evaluation.queued=false` and `evaluation.retryable=true` because the answer was
 accepted even though evaluation could not be queued.
 
 ## Common failure: Redis loses its messages
 
 Redis can lose the messages it holds, for example when it restarts without saved data.
-The answers stay `pending` and no error is shown. They are sent for marking again
+The answers stay `pending`, or `transcribing` if the message was lost after transcription,
+and no error is shown. They are sent for marking again
 automatically, and the Celery log shows:
 
 ```text
@@ -116,11 +122,14 @@ This check runs every five minutes. It sends an answer again when both are true:
 - the evaluation and transcription queues are empty. A message that is only waiting
   behind others is still in the queue, so a long queue is left alone.
 
-To send one sooner, use `Retry` in Django admin. It works 20 minutes after the message was
-sent, even while the queue is busy. If the first message was not lost, the answer is still
-marked once, but a recording may be transcribed twice.
+To send them sooner, use `Requeue` on the answer or `Retry` on the session in Django admin.
+Both work 20 minutes after the message was sent, even while the queue is busy. If the first
+message was not lost, the answer is still marked once, but a recording may be transcribed
+twice.
 
-Answers that already have a mark are never sent again automatically.
+An answer that already has a mark is never sent again automatically. If staff requeue such
+an answer and Redis loses the message, its session stays unfinished until staff press
+`Requeue` or `Retry` again. The count below does not include these answers.
 
 To count the answers that look lost, without sending anything:
 

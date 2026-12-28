@@ -146,16 +146,25 @@ def resend_lost_messages(limit):
     """
     lost = []
     for model in (UserResponse, SingleResponse):
-        lost += sent_but_never_started(model)[:limit - len(lost)]
+        found = sent_but_never_started(model).values_list("pk", flat=True)
+        lost += [(model, pk) for pk in found[:limit - len(lost)]]
     if not lost or not _queue_is_empty():
         return 0
 
     sent = 0
-    for response in lost:
+    for model, pk in lost:
         try:
+            # Another worker may have picked it up since the search.
+            response = sent_but_never_started(model).filter(pk=pk).first()
+            if response is None:
+                continue
             queue_response_evaluation(response)
         except EvaluationQueueUnavailable:
             continue  # The reason is saved on the answer.
+        except Exception:
+            # One odd answer must not stop the others from being recovered.
+            logger.exception("Could not send %s id=%s for marking again", model.__name__, pk)
+            continue
         sent += 1
     if sent:
         logger.warning("Sent %s answer(s) for marking again: their message was lost.", sent)

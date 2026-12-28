@@ -198,6 +198,16 @@ class OpenAIStatusTests(TestCase):
         self.finished("evaluation", {"ok": True, "model": "test-model", "evaluation": {}})
         self.assertEqual(openai_status()["state"], "waiting")
 
+    def test_one_stage_working_does_not_hide_that_the_other_is_down(self):
+        self.waiting("auth", stage="transcription")
+        self.waiting("connection")
+        self.finished("evaluation", {"ok": True, "model": "test-model", "evaluation": {}})
+        status = openai_status()
+        self.assertEqual((status["state"], status["title"]),
+                         ("waiting", "The AI service refused our key"))
+        self.assertEqual(status["detail"],
+                         "2 answers are waiting. Check the key in the server settings.")
+
     def test_working_again_once_nothing_waits(self):
         response = self.waiting()
         response.evaluation_status = "completed"

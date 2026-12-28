@@ -18,6 +18,7 @@ RETRY_DELAYS_SECONDS = (60, 120, 300)
 MAX_FAILURES_WHILE_SERVICE_WORKS = 10
 # Working once between two tries can be the edge of an outage; three times is not.
 MIN_TIMES_SERVICE_WORKED = 3
+LONGEST_WAIT_WHILE_SERVICE_WORKS = timedelta(days=1)
 # A refused key, empty account, rate limit or lost connection is never one answer's fault.
 REASONS_ONE_ANSWER_CAN_CAUSE = frozenset({"timeout", "server_error"})
 
@@ -39,7 +40,9 @@ def wait_for_service(response, stage, error, reason):
         job = EvaluationJob.objects.select_for_update().get(pk=job.pk)
         attempt = job.attempts.filter(finished_at__isnull=True).order_by("-attempt_number").first()
         earlier = _earlier_outages(job, stage)
-        if attempt and _is_this_answers_fault(job, stage, reason, [*earlier, attempt.started_at]):
+        if attempt and _is_this_answers_fault(
+            job, stage, [(attempt.started_at, reason), *earlier]
+        ):
             return False
 
         now = timezone.now()
@@ -95,24 +98,47 @@ def service_worked_since(stage, when):
 
 
 def _earlier_outages(job, stage):
-    """Start times of the unbroken run of outages before this try, oldest first."""
+    """The unbroken run of outages before this try, latest first: (started_at, reason)."""
     tries = job.attempts.filter(stage=stage, finished_at__isnull=False).order_by("-attempt_number")
     outages = takewhile(
-        lambda attempt: attempt[1] == SERVICE_UNAVAILABLE_CODE,
-        tries.values_list("started_at", "error_category"),
+        lambda attempt: attempt[2] == SERVICE_UNAVAILABLE_CODE,
+        tries.values_list("started_at", "error_code", "error_category"),
     )
-    return [started_at for started_at, _ in outages][::-1]
+    return [(started_at, reason) for started_at, reason, _ in outages]
 
 
-def _is_this_answers_fault(job, stage, reason, tries):
-    """True when only this answer keeps failing: between its tries, most others worked."""
-    if reason not in REASONS_ONE_ANSWER_CAN_CAUSE or len(tries) < MAX_FAILURES_WHILE_SERVICE_WORKS:
+def _is_this_answers_fault(job, stage, outages):
+    """True when only this answer keeps failing while the service works for others.
+
+    outages is the unbroken run up to and including this try, latest first.
+    """
+    own = takewhile(lambda outage: outage[1] in REASONS_ONE_ANSWER_CAN_CAUSE, outages)
+    tries = [started_at for started_at, _ in own][::-1]
+    if len(tries) < MAX_FAILURES_WHILE_SERVICE_WORKS:
         return False
-    # In a partial outage a few answers still get through, so count both sides of each gap.
-    balance = Counter()
-    for finished_at, worked in _other_answers(job, stage, tries[0], tries[-1]):
-        balance[bisect(tries, finished_at)] += 1 if worked else -1
-    return sum(total > 0 for total in balance.values()) >= MIN_TIMES_SERVICE_WORKED
+
+    # Gap 1 is the time between the first and second try.
+    worked, failed = Counter(), Counter()
+    for finished_at, service_worked in _other_answers(job, stage, tries[0], tries[-1]):
+        (worked if service_worked else failed)[bisect(tries, finished_at)] += 1
+
+    # In a partial outage a few answers still get through. Count from when most of them do.
+    outage_ended = max((gap for gap in failed if failed[gap] > worked[gap]), default=0)
+    mostly_worked = [gap for gap in worked if gap > outage_ended and worked[gap] > failed[gap]]
+    if len(_tries_while_it_worked(tries, mostly_worked)) >= MAX_FAILURES_WHILE_SERVICE_WORKS:
+        return True
+
+    # Several bad answers make it look as if most fail, so after a day any success counts.
+    counted = _tries_while_it_worked(tries, worked)
+    return (
+        len(counted) >= MAX_FAILURES_WHILE_SERVICE_WORKS
+        and counted[-1] - counted[0] >= LONGEST_WAIT_WHILE_SERVICE_WORKS
+    )
+
+
+def _tries_while_it_worked(tries, gaps):
+    """The tries since the service first worked, or none if it worked in too few gaps."""
+    return tries[min(gaps) - 1:] if len(gaps) >= MIN_TIMES_SERVICE_WORKED else []
 
 
 def _other_answers(job, stage, after, before):

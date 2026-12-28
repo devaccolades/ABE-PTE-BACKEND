@@ -9,8 +9,11 @@ from contextlib import contextmanager
 from datetime import timedelta
 
 from django.conf import settings
+from django.contrib.auth.models import User
+from django.contrib.messages import get_messages
 from django.core.files.base import ContentFile
 from django.test import override_settings
+from django.urls import reverse
 from django.utils import timezone
 from kombu import Connection
 
@@ -196,6 +199,37 @@ class LostMessageTests(WaitingTestCase):
         broken.refresh_from_db()
         self.assertEqual(broken.evaluation_status, "failed")
 
+    def test_one_odd_answer_does_not_stop_the_others(self):
+        # A question type that no longer exists, as very old rows can have.
+        odd, _ = self.sent(self.question("read_aloud_old", "Speaking", {"content": {"max": 5}}))
+        fine, _ = self.sent(self.essay)
+        stuck, _ = self.answer(self.essay)
+        UserResponse.objects.filter(pk=stuck.pk).update(
+            evaluation_status="evaluating",
+            last_evaluation_attempt_at=timezone.now() - timedelta(minutes=30),
+        )
+        with self.assertLogs("mocktest.services.evaluation_queue", "WARNING") as logs:
+            result = recover_stale_evaluations()
+        self.assertEqual((result["resent"], result["recovered"]), (1, 1))
+        self.assertEqual(self.answers_sent(), [fine, stuck])
+        self.assertIn(f"UserResponse id={odd.pk}", "".join(logs.output))
+
+    def test_answer_marked_during_the_check_is_left_alone(self):
+        response, job = self.sent(self.essay)
+
+        def marked_meanwhile():
+            UserResponse.objects.filter(pk=response.pk).update(
+                evaluated=True, evaluation_status="completed",
+            )
+            EvaluationJob.objects.filter(pk=job.pk).update(status="completed")
+            return Connection("memory://")
+
+        self.connect.side_effect = marked_meanwhile
+        self.assertEqual(recover_stale_evaluations()["resent"], 0)
+        self.send.assert_not_called()
+        response.refresh_from_db()
+        self.assertEqual(response.evaluation_status, "completed")
+
     def test_log_does_not_claim_that_answers_were_sent(self):
         broken, _ = self.sent(self.sentence)
         UserResponse.objects.filter(pk=broken.pk).update(answer_audio="")
@@ -213,3 +247,34 @@ class LostMessageTests(WaitingTestCase):
         response, _ = self.sent(self.essay, minutes_ago=19)
         self.assertEqual(queue_response_evaluation(response), "already_processing")
         self.send.assert_not_called()
+
+    def press(self, path):
+        """Press a button in Django admin and return the message staff see."""
+        self.client.force_login(User.objects.get_or_create(
+            username="staff", is_staff=True, is_superuser=True,
+        )[0])
+        return str(list(get_messages(self.client.get(path).wsgi_request))[-1])
+
+    def test_staff_are_told_when_nothing_was_sent(self):
+        for practice in (False, True):
+            with self.subTest(practice=practice):
+                response, _ = self.sent(self.essay, minutes_ago=10, practice=practice)
+                message = self.press(
+                    f"/admin/mocktest/{response._meta.model_name}/{response.pk}/retry-evaluation/"
+                )
+                self.assertIn("nothing was sent", message)
+                self.assertNotIn("queued for", message)
+        self.send.assert_not_called()
+
+        session = UserResponse.objects.get().user_session
+        self.assertIn("0 response(s) queued",
+                      self.press(reverse("admin:retry-session-evaluations", args=[session.pk])))
+
+    def test_session_retry_includes_an_answer_that_was_being_marked_again(self):
+        response, _ = self.sent(self.essay)
+        UserResponse.objects.filter(pk=response.pk).update(evaluated=True)
+        message = self.press(
+            reverse("admin:retry-session-evaluations", args=[response.user_session_id])
+        )
+        self.assertIn("1 response(s) queued", message)
+        self.assertEqual(self.answers_sent(), [response])

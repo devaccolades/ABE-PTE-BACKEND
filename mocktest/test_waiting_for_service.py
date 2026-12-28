@@ -13,6 +13,7 @@ import httpx
 import numpy as np
 import soundfile as sf
 from django.core.management import call_command
+from django.db.models import F
 from django.test import TestCase, override_settings
 from django.utils import timezone
 from openai import (
@@ -22,7 +23,7 @@ from openai import (
 
 from mocktest.management.commands.check_evaluation_runtime import Command as RuntimeCheck
 from mocktest.models import (
-    EvaluationJob, EvaluationOutbox, MockTest, MockTestSection, Question, Section,
+    EvaluationAttempt, EvaluationJob, EvaluationOutbox, MockTest, MockTestSection, Question, Section,
     SingleResponse, SubSection, UserMockTestSession, UserResponse,
 )
 from mocktest.services.evaluation_jobs import (
@@ -354,6 +355,58 @@ class GiveUpTests(WaitingTestCase):
             self.service_works_for_someone_else(self.sentence)
         self.fail_again(response)
         self.assertGivenUp(response, job)
+
+    def test_only_errors_an_answer_can_cause_are_counted(self):
+        response, job = self.answer(self.essay)
+        self.fail_again(response, times=8, error=NO_CREDITS)
+        for _ in range(MAX_FAILURES_WHILE_SERVICE_WORKS - 1):
+            self.fail_again(response, error=TIMEOUT)
+            self.assertWaiting(response, job, "timeout")
+            self.service_works_for_someone_else()
+        self.fail_again(response, error=TIMEOUT)
+        self.assertGivenUp(response, job)
+
+    def test_failures_during_a_full_outage_are_not_counted(self):
+        response, job = self.answer(self.essay)
+        self.fail_again(response, times=20)
+        for _ in range(MAX_FAILURES_WHILE_SERVICE_WORKS - 2):
+            self.service_works_for_someone_else()
+            self.fail_again(response)
+            self.assertWaiting(response, job, "server_error")
+        self.service_works_for_someone_else()
+        self.fail_again(response)
+        self.assertGivenUp(response, job)
+
+    def test_counting_starts_again_when_most_other_answers_fail(self):
+        response, job = self.answer(self.sentence)
+        for _ in range(6):
+            self.fail_again(response)
+            self.service_works_for_someone_else(self.sentence)
+        self.fail_again(response)
+        self.fail_again(self.answer(self.sentence)[0])
+        for _ in range(5):
+            self.fail_again(response)
+            self.service_works_for_someone_else(self.sentence)
+        self.fail_again(response)
+        self.assertWaiting(response, job, "server_error", "transcription")
+
+    def test_several_bad_answers_do_not_keep_each_other_waiting(self):
+        # Between two tries of one, the others fail too, so most answers seem to fail.
+        bad = [self.answer(self.essay) for _ in range(3)]
+        for _ in range(3):
+            for _ in range(4):
+                for response, _ in bad:
+                    self.fail_again(response)
+            for response, job in bad:
+                self.assertWaiting(response, job, "server_error")
+            self.service_works_for_someone_else()
+            EvaluationAttempt.objects.update(
+                started_at=F("started_at") - timedelta(days=1),
+                finished_at=F("finished_at") - timedelta(days=1),
+            )
+        for response, job in bad:
+            self.fail_again(response)
+            self.assertGivenUp(response, job)
 
     def test_partial_outage_never_fails_the_answer(self):
         # Someone gets through every time, but most answers do not.

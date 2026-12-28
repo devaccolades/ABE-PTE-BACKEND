@@ -44,34 +44,41 @@ def _waiting_answers():
 
     Also returns the reason and first time it was down, or None when it has worked since.
     """
-    count, latest, since = 0, None, None
+    count, since, latest = 0, None, {}
     for model in RESPONSE_MODELS:
         # The outage stays in the result while an answer is being tried again, so it still counts.
         waiting = model.objects.filter(
             evaluation_status__in=("pending", "transcribing", "evaluating"),
             evaluation_result__code=SERVICE_UNAVAILABLE_CODE,
         )
-        newest = waiting.order_by("-last_evaluation_attempt_at").first()
-        if newest is None:
-            continue
         count += waiting.count()
-        if latest is None or newest.last_evaluation_attempt_at > latest.last_evaluation_attempt_at:
-            latest = newest
+        for stage in ("transcription", "evaluation"):
+            newest = waiting.filter(evaluation_result__stage=stage).order_by(
+                "-last_evaluation_attempt_at"
+            ).first()
+            latest[stage] = max(
+                filter(None, (latest.get(stage), newest)),
+                key=lambda answer: answer.last_evaluation_attempt_at, default=None,
+            )
         first_outage = EvaluationAttempt.objects.filter(
-            job__response_type=response_type_for(newest),
+            job__response_type=response_type_for(model()),
             job__response_id__in=waiting.values("pk"),
             error_category=SERVICE_UNAVAILABLE_CODE,
         ).aggregate(first=Min("started_at"))["first"]
         since = min(filter(None, (since, first_outage)), default=None)
-    if latest is None:
-        return 0, None, None
-    stage = latest.evaluation_result.get("stage")
+    # Transcription and marking use separate keys, so one can be down while the other works.
+    down = [answer for stage, answer in latest.items() if answer and not _works_again(stage)]
+    if not down:
+        return count, None, None
+    newest = max(down, key=lambda answer: answer.last_evaluation_attempt_at)
+    return count, newest.evaluation_result.get("service_reason"), since
+
+
+def _works_again(stage):
     last_outage = EvaluationAttempt.objects.filter(
         stage=stage, error_category=SERVICE_UNAVAILABLE_CODE,
     ).aggregate(last=Max("finished_at"))["last"]
-    if last_outage and service_worked_since(stage, last_outage):
-        return count, None, None
-    return count, latest.evaluation_result.get("service_reason"), since
+    return bool(last_outage and service_worked_since(stage, last_outage))
 
 
 def _answers_waiting(count):

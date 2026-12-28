@@ -1,4 +1,5 @@
 from mocktest.services.evaluation_breakdown import build_evaluation_breakdown
+from mocktest.services.evaluation_jobs import _latest_job
 from mocktest.services.service_waiting import WAITING_STAGE
 
 
@@ -16,6 +17,8 @@ def build_single_practice_status(response, job):
     evaluation = result.get("evaluation")
     if not isinstance(evaluation, dict):
         evaluation = {}
+    # Sending a recording again after transcription starts a new job.
+    job = _latest_job(response) or job
 
     status = _public_status(response, job)
     feedback = _feedback_payload(evaluation.get("feedback"))
@@ -63,11 +66,14 @@ def _public_status(response, job):
         response.evaluation_status == "pending" and response.evaluation_stage == WAITING_STAGE
     ):
         return "retrying"
+    if response.evaluation_status == "failed" and job.status != "processing":
+        # Nothing is coming. While a try starts, the last failure is still saved.
+        return "failed"
     if job.status in ACTIVE_JOB_STATUSES:
         if response.evaluation_status in {"transcribing", "evaluating"}:
             return response.evaluation_status
         return "pending"
-    return "failed" if response.evaluation_status == "failed" else "pending"
+    return "pending"
 
 
 def _stage_for_job(job):

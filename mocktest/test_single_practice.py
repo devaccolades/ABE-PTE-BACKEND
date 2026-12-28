@@ -230,6 +230,33 @@ class SinglePracticeEvaluationStatusTests(TestCase):
         self.assertFalse(payload["terminal"])
         self.assertTrue(payload["retrying"])
 
+    def page_status(self, event):
+        payload = self.client.get(f"/mocktest/single-response-status/{event.event_id}/").json()
+        return payload["status"], payload["terminal"]
+
+    def test_status_follows_the_newest_job(self):
+        # A recording that is queued again after transcription gets a new job.
+        saved, job, event = self._tracked_response(
+            job_status="dispatched", response_status="failed",
+        )
+        newest = EvaluationJob.objects.create(
+            response_type="single", response_id=saved.pk, question_id=self.question.pk,
+            input_hash="b" * 64, engine_version="test-engine", status="failed_permanent",
+        )
+        self.assertEqual(self.page_status(event), ("failed", True))
+
+        newest.status = "waiting_retry"
+        newest.save()
+        self.assertEqual(self.page_status(event), ("retrying", False))
+
+    def test_answer_that_failed_before_it_was_sent_is_failed(self):
+        _, _, event = self._tracked_response(job_status="dispatched", response_status="failed")
+        self.assertEqual(self.page_status(event), ("failed", True))
+
+    def test_retry_that_has_just_started_is_not_failed(self):
+        _, _, event = self._tracked_response(job_status="processing", response_status="failed")
+        self.assertEqual(self.page_status(event), ("pending", False))
+
     @patch("mocktest.views.dispatch_prepared_evaluation", return_value="evaluation")
     def test_submission_returns_unpredictable_tracking_id(self, dispatch):
         response = self.client.post(

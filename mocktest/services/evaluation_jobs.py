@@ -5,7 +5,7 @@ import uuid
 from celery import chain
 from django.conf import settings
 from django.db import IntegrityError, transaction
-from django.db.models import Exists, OuterRef, Subquery
+from django.db.models import Exists, OuterRef, Q, Subquery
 from django.utils import timezone
 
 from examinor.scoring.contracts import SCORING_VERSION
@@ -22,6 +22,8 @@ from mocktest.services.evaluation_input import question_requires_audio
 
 
 OUTBOX_LOCK_SECONDS = 120
+# An answer that stops the worker every time must not be tried for ever.
+MAX_UNFINISHED_TRIES = 3
 
 
 def evaluation_engine_version():
@@ -132,7 +134,7 @@ def lost_message_cutoff():
 
 
 def sent_but_never_started(model):
-    """Unmarked answers whose latest job was sent long ago and not picked up."""
+    """Unmarked answers whose latest message or retry was sent long ago and not picked up."""
     response_type = response_type_for(model())
     latest_job = EvaluationJob.objects.filter(
         response_type=response_type, response_id=OuterRef("pk"),
@@ -141,11 +143,20 @@ def sent_but_never_started(model):
         job__response_type=response_type, job__response_id=OuterRef("pk"),
         published_at__gt=lost_message_cutoff(),
     )
+    lost_message = Q(evaluation_status="pending", job_status="dispatched") & ~Exists(recent_messages)
+    # A retry is sent when the last try ends, so its age counts from then.
+    lost_retry = Q(
+        evaluation_status="failed", evaluation_result__retryable=True,
+        job_status="waiting_retry", job_updated_at__lte=lost_message_cutoff(),
+    )
     return (
         model.objects.select_related("question__subsection")
-        .filter(evaluated=False, evaluation_status="pending")
-        .annotate(job_status=Subquery(latest_job.values("status")[:1]))
-        .filter(~Exists(recent_messages), job_status="dispatched")
+        .filter(evaluated=False)
+        .annotate(
+            job_status=Subquery(latest_job.values("status")[:1]),
+            job_updated_at=Subquery(latest_job.values("updated_at")[:1]),
+        )
+        .filter(lost_message | lost_retry)
         .order_by("pk")
     )
 
@@ -256,6 +267,8 @@ def start_evaluation_attempt(response, stage, task_id=""):
             and _lease_is_active(job, now=now)
         ):
             return "busy"
+        if _keeps_stopping(job):
+            return "stopped"
 
         job.current_attempt += 1
         job.status = "processing"
@@ -344,6 +357,23 @@ def finish_evaluation_attempt(
                 "updated_at",
             ]
         )
+
+
+def seconds_until_free(response):
+    """How long the current try, running or crashed, may still hold this answer."""
+    job = _latest_job(response)
+    if job is None or not _lease_is_active(job):
+        return 0
+    return (job.lease_expires_at - timezone.now()).total_seconds()
+
+
+def _keeps_stopping(job):
+    """True when the last tries all ended without a result: the worker crashed or was killed."""
+    ends = list(
+        job.attempts.order_by("-attempt_number")
+        .values_list("finished_at", flat=True)[:MAX_UNFINISHED_TRIES]
+    )
+    return len(ends) == MAX_UNFINISHED_TRIES and not any(ends)
 
 
 def _latest_job(response):

@@ -98,6 +98,36 @@ question or session from Django admin. The API returns `201 Created` with
 `evaluation.queued=false` and `evaluation.retryable=true` because the answer was
 accepted even though evaluation could not be queued.
 
+## Common failure: Redis loses its messages
+
+Redis can lose the messages it holds, for example when it restarts without saved data.
+The answers stay `pending` and no error is shown. They are sent for marking again
+automatically, and the Celery log shows:
+
+```text
+Sent 3 answer(s) for marking again: their message was lost.
+```
+
+This check runs every five minutes. It sends an answer again when both are true:
+
+- its message was sent at least 20 minutes ago (`EVALUATION_STALE_AFTER_MINUTES`) and
+  was not picked up. A task is stopped after 6 minutes, so a message that a worker has
+  taken has started by then;
+- the evaluation and transcription queues are empty. A message that is only waiting
+  behind others is still in the queue, so a long queue is left alone.
+
+To send one sooner, use `Retry` in Django admin. It works 20 minutes after the message was
+sent, even while the queue is busy. If the first message was not lost, the answer is still
+marked once, but a recording may be transcribed twice.
+
+Answers that already have a mark are never sent again automatically.
+
+To count the answers that look lost, without sending anything:
+
+```bash
+python manage.py shell -c "from mocktest.models import *; from mocktest.services.evaluation_jobs import sent_but_never_started as lost; print(lost(UserResponse).count(), lost(SingleResponse).count())"
+```
+
 ## Check runtime health
 
 ```bash
@@ -180,5 +210,5 @@ pm2 logs celery-beat --lines 100
 ```
 
 Run only one `celery-beat` process. It schedules a check every five minutes for
-responses stuck in `transcribing` or `evaluating` for at least 20 minutes, and a
-check every minute for answers waiting to be sent again.
+responses stuck in `transcribing` or `evaluating` for at least 20 minutes and for
+messages that Redis lost, and a check every minute for answers waiting to be sent again.

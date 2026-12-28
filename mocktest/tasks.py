@@ -984,9 +984,12 @@ def dispatch_evaluation_outbox(batch_size=None):
 
 @shared_task
 def recover_stale_evaluations(stale_after_minutes=None, batch_size=None):
-    """Requeue active evaluations abandoned by an interrupted worker."""
+    """Requeue evaluations that an interrupted worker or a lost message left behind."""
     from django.conf import settings
-    from mocktest.services.evaluation_queue import queue_response_evaluation
+    from mocktest.services.evaluation_queue import (
+        queue_response_evaluation,
+        resend_lost_messages,
+    )
 
     stale_after_minutes = (
         settings.EVALUATION_STALE_AFTER_MINUTES
@@ -1002,6 +1005,9 @@ def recover_stale_evaluations(stale_after_minutes=None, batch_size=None):
         raise ValueError("stale_after_minutes must be at least 1")
     if batch_size < 1:
         raise ValueError("batch_size must be at least 1")
+
+    # This needs an empty queue, so it runs before anything else is sent.
+    resent = resend_lost_messages(batch_size)
 
     cutoff = timezone.now() - timezone.timedelta(minutes=stale_after_minutes)
     recovered = 0
@@ -1053,6 +1059,7 @@ def recover_stale_evaluations(stale_after_minutes=None, batch_size=None):
 
     return {
         "recovered": recovered,
+        "resent": resent,
         "processed": processed,
         "queue_failures": queue_failures,
         "by_model": by_model,

@@ -5,6 +5,7 @@ import uuid
 from celery import chain
 from django.conf import settings
 from django.db import IntegrityError, transaction
+from django.db.models import Exists, OuterRef, Subquery
 from django.utils import timezone
 
 from examinor.scoring.contracts import SCORING_VERSION
@@ -85,7 +86,7 @@ def prepare_evaluation_dispatch(response):
                 "input_snapshot": snapshot,
             },
         )
-        if job.status == "dispatched":
+        if job.status == "dispatched" and _sent_recently(job):
             return job, None
         if job.status == "processing" and _lease_is_active(job):
             return job, None
@@ -123,6 +124,30 @@ def prepare_evaluation_dispatch(response):
             )
 
     return job, event
+
+
+def lost_message_cutoff():
+    """A message sent before this time and still not picked up may be lost."""
+    return timezone.now() - timezone.timedelta(minutes=settings.EVALUATION_STALE_AFTER_MINUTES)
+
+
+def sent_but_never_started(model):
+    """Unmarked answers whose latest job was sent long ago and not picked up."""
+    response_type = response_type_for(model())
+    latest_job = EvaluationJob.objects.filter(
+        response_type=response_type, response_id=OuterRef("pk"),
+    ).order_by("-created_at", "-pk")
+    recent_messages = EvaluationOutbox.objects.filter(
+        job__response_type=response_type, job__response_id=OuterRef("pk"),
+        published_at__gt=lost_message_cutoff(),
+    )
+    return (
+        model.objects.select_related("question__subsection")
+        .filter(evaluated=False, evaluation_status="pending")
+        .annotate(job_status=Subquery(latest_job.values("status")[:1]))
+        .filter(~Exists(recent_messages), job_status="dispatched")
+        .order_by("pk")
+    )
 
 
 def dispatch_outbox_event(event_id):
@@ -396,6 +421,10 @@ def _record_publish_failure(event_id, lock_token, error):
             lease_owner="",
             lease_expires_at=None,
         )
+
+
+def _sent_recently(job):
+    return job.outbox_events.filter(published_at__gt=lost_message_cutoff()).exists()
 
 
 def _lease_is_active(job, now=None):

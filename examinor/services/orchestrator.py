@@ -18,6 +18,7 @@ from examinor.services.prompt_builder import (
     build_prompt, evaluation_answer_text, normalize_answer_text,
 )
 from examinor.services.evaluator import evaluate_with_openai
+from examinor.services.openai_errors import service_failure_fields
 from examinor.services.evaluation_context import (
     EvaluationContextError,
     validate_evaluation_context,
@@ -223,6 +224,7 @@ def run_evaluation_for_subsection(
             "ok": False,
             "error": result["error"],
             "retryable": result.get("retryable"),
+            **service_failure_fields(result),
             "prompt_hash": p_hash,
             "model": cache_model,
             "prompt": prompt,
@@ -321,6 +323,7 @@ def run_evaluation_for_subsection(
             "ok": False,
             "error": result["error"],
             "retryable": result.get("retryable"),
+            **service_failure_fields(result),
             "prompt_hash": p_hash,
             "model": cache_model,
             "prompt": prompt,
@@ -422,6 +425,7 @@ def _apply_template_policy(result, task_type, question_text, payload):
         return {
             "ok": False, "code": "source_fidelity_unavailable",
             "error": fidelity["reason"], "retryable": fidelity["retryable"],
+            **service_failure_fields(fidelity),
             "model": result["model"], "prompt_hash": result["prompt_hash"], "prompt_version": PROMPT_VERSION,
             "input_context": result.get("input_context"),
             "integrity_checks": {**result.get("integrity_checks", {}), "source_fidelity": fidelity},

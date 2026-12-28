@@ -4,7 +4,12 @@ import json
 import re
 from django.conf import settings
 from openai import OpenAI
-from .openai_errors import format_openai_error, is_credits_exhausted
+from .openai_errors import (
+    SERVICE_UNAVAILABLE_CODE,
+    format_openai_error,
+    is_credits_exhausted,
+    service_unavailable_reason,
+)
 
 
 def get_openai_client():
@@ -93,9 +98,12 @@ def evaluate_with_openai(prompt, phash, *, image_data_url=None):
         }
 
     except Exception as e:
+        reason = service_unavailable_reason(e)
+        outage = {"code": SERVICE_UNAVAILABLE_CODE, "service_reason": reason} if reason else {}
         return {
             "success": False,
             "error": format_openai_error(e),
+            **outage,
             # Retrying cannot help until credits are added; staff retry afterwards.
             "retryable": False if is_credits_exhausted(e) else None,
             "details": str(e),

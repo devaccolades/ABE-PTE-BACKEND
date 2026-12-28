@@ -4,7 +4,11 @@ import soundfile as sf
 from openai import OpenAI
 from django.conf import settings
 
-from examinor.services.openai_errors import format_openai_error
+from examinor.services.openai_errors import (
+    ServiceUnavailableError,
+    format_openai_error,
+    service_unavailable_reason,
+)
 from .audio_analysis import analyse_speech
 from .transcription_quality import (
     TranscriptionReliabilityError,
@@ -50,7 +54,11 @@ def _transcribe_audio_with_evidence(audio_file_path: str):
                 timestamp_granularities=["word", "segment"]
             )
     except Exception as e:
-        raise RuntimeError(f"{format_openai_error(e)}: {e}") from e
+        message = f"{format_openai_error(e)}: {e}"
+        reason = service_unavailable_reason(e)
+        if reason:
+            raise ServiceUnavailableError(message, reason=reason) from e
+        raise RuntimeError(message) from e
 
     transcription_text = response.text
     word_timestamps = getattr(response, "words", None) or []

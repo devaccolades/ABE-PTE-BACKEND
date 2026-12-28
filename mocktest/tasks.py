@@ -3,7 +3,7 @@ import uuid
 import subprocess
 import logging
 from celery import shared_task
-from celery.exceptions import Retry
+from celery.exceptions import Ignore, Retry
 from billiard.exceptions import SoftTimeLimitExceeded
 
 from examinor.services.rule_evaluator import run_rule_evaluation, uses_rule_evaluation
@@ -39,6 +39,7 @@ from examinor.services.orchestrator import (
     build_task_rubric,
     run_evaluation_for_subsection,
 )
+from examinor.services.openai_errors import SERVICE_UNAVAILABLE_CODE, ServiceUnavailableError
 from examinor.services.prompt_builder import evaluation_answer_text
 from examinor.services.prompt_copy import detect_prompt_copy, apply_prompt_copy_override
 from examinor.services.strict_form import apply_strict_form_policy
@@ -65,6 +66,9 @@ def save_evaluation_failure(response, stage, error, extra=None):
     }
     if extra:
         result.update(extra)
+    retryable = result.get("retryable")
+    if retryable is None:
+        retryable = is_transient_error(error)
     response.evaluation_result = result
     response.evaluation_status = "failed"
     response.evaluation_stage = stage
@@ -83,8 +87,17 @@ def save_evaluation_failure(response, stage, error, extra=None):
         response,
         succeeded=False,
         error=error,
-        retryable=is_transient_error(error),
+        retryable=retryable,
     )
+
+
+def keep_waiting_for_service(response, stage, error, reason):
+    """End the task without a result when the answer goes back in the queue."""
+    from mocktest.services.service_waiting import wait_for_service
+
+    if wait_for_service(response, stage, error, reason):
+        # Celery skips the next task of the chain and does not record a failure.
+        raise Ignore()
 
 
 def mark_evaluation_attempt(response, status, stage, task_id=""):
@@ -467,6 +480,12 @@ def transcribe_task(self,user_response_id,):
             "transcription_report": e.report,
         })
         raise EvaluationTaskFailed(str(e)) from e
+    except ServiceUnavailableError as e:
+        keep_waiting_for_service(user_response, "transcription", e, e.reason)
+        save_evaluation_failure(user_response, "transcription", e, {
+            "code": SERVICE_UNAVAILABLE_CODE, "service_reason": e.reason, "retryable": False,
+        })
+        raise EvaluationTaskFailed(str(e)) from e
     except Exception as e:
         save_evaluation_failure(user_response, "transcription", e)
         raise self.retry(exc=e)
@@ -582,6 +601,14 @@ def evaluate_user_response(self, user_answer_id, question_id):
             evaluation_result = _run_ai_evaluation(question, evaluation_payload)
 
         if not evaluation_result.get("ok", False):
+            if evaluation_result.get("code") == SERVICE_UNAVAILABLE_CODE:
+                keep_waiting_for_service(
+                    user_answer,
+                    "evaluation",
+                    evaluation_result.get("error"),
+                    evaluation_result.get("service_reason"),
+                )
+                evaluation_result = {**evaluation_result, "retryable": False}
             retryable = evaluation_retry_allowed(
                 evaluation_result,
                 self.request.retries,
@@ -648,7 +675,7 @@ def evaluate_user_response(self, user_answer_id, question_id):
             "evaluation_result": evaluation_result,
         }
 
-    except Retry:
+    except (Ignore, Retry):
         raise
     except EvaluationTaskFailed:
         raise
@@ -725,6 +752,12 @@ def transcribe_single_task(self,user_response_id,):
         save_evaluation_failure(user_response, "transcription", e, {
             "code": "unreliable_transcription", "retryable": False,
             "transcription_report": e.report,
+        })
+        raise EvaluationTaskFailed(str(e)) from e
+    except ServiceUnavailableError as e:
+        keep_waiting_for_service(user_response, "transcription", e, e.reason)
+        save_evaluation_failure(user_response, "transcription", e, {
+            "code": SERVICE_UNAVAILABLE_CODE, "service_reason": e.reason, "retryable": False,
         })
         raise EvaluationTaskFailed(str(e)) from e
     except Exception as e:
@@ -840,6 +873,14 @@ def evaluate_single_response(self, user_answer_id, question_id):
             evaluation_result = _run_ai_evaluation(question, evaluation_payload)
 
         if not evaluation_result.get("ok", False):
+            if evaluation_result.get("code") == SERVICE_UNAVAILABLE_CODE:
+                keep_waiting_for_service(
+                    user_answer,
+                    "evaluation",
+                    evaluation_result.get("error"),
+                    evaluation_result.get("service_reason"),
+                )
+                evaluation_result = {**evaluation_result, "retryable": False}
             retryable = evaluation_retry_allowed(
                 evaluation_result,
                 self.request.retries,
@@ -906,7 +947,7 @@ def evaluate_single_response(self, user_answer_id, question_id):
             "evaluation_result": evaluation_result,
         }
 
-    except Retry:
+    except (Ignore, Retry):
         raise
     except EvaluationTaskFailed:
         raise

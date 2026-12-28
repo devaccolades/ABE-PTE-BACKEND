@@ -1,3 +1,4 @@
+from billiard.exceptions import SoftTimeLimitExceeded
 from openai import (
     APIConnectionError,
     APIStatusError,
@@ -36,7 +37,8 @@ def is_credits_exhausted(error):
 def service_unavailable_reason(error):
     """Say why the service was unavailable, or None when it rejected this request."""
     # APITimeoutError is a kind of APIConnectionError, so it is checked first.
-    if isinstance(error, APITimeoutError):
+    # Celery raises SoftTimeLimitExceeded when slow replies use up a task's time.
+    if isinstance(error, (APITimeoutError, SoftTimeLimitExceeded)):
         return "timeout"
     if isinstance(error, APIConnectionError):
         return "connection"

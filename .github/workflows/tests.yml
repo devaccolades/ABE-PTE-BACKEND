@@ -1,0 +1,77 @@
+name: Tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: tests
+          POSTGRES_PASSWORD: tests
+          POSTGRES_DB: tests
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U tests"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    # Made-up values. The OpenAI address leads nowhere, so a test can never reach
+    # the real service or cost money. Never put a real key in this file.
+    env:
+      DJANGO_DEBUG: "false"
+      DJANGO_SECRET_KEY: made-up-secret-for-tests
+      DB_ENGINE: django.db.backends.postgresql
+      DB_NAME: tests
+      DB_USER: tests
+      DB_PASSWORD: tests
+      DB_HOST: 127.0.0.1
+      DB_PORT: "5432"
+      OPENAI_API_KEY: made-up-key
+      OPENAI_WHISPER_API_KEY: made-up-key
+      OPENAI_BASE_URL: http://127.0.0.1:9/v1
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      # WeasyPrint needs these to make the result PDFs.
+      - name: Install PDF libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libpango-1.0-0 libpangoft2-1.0-0 libharfbuzz-subset0
+
+      # requirements.txt does not list a PostgreSQL driver, so it is added here.
+      - name: Install Python packages
+        run: pip install -r requirements.txt "psycopg[binary]==3.3.11"
+
+      # The migration files are not in Git yet, so make temporary ones for this run.
+      # Once they are, replace this command with:
+      #   python manage.py makemigrations --check --dry-run
+      - name: Make temporary migration files
+        run: python manage.py makemigrations mocktest examinor
+
+      - name: Run the tests
+        run: python manage.py test
